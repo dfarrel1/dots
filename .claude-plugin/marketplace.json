@@ -12,6 +12,12 @@
       "source": "./claude/plugins/agent-workflow",
       "description": "Guards, per-session worktrees, session bus, handoff, cold start, close-out and writing skills for Claude Code sessions.",
       "category": "development"
+    },
+    {
+      "name": "lens",
+      "source": "./claude/plugins/lens",
+      "description": "Watch a Claude Code session: narrated cards with evidence labels and highlighted snippets, intent checks, a timed step log, and a key-parts file browser.",
+      "category": "productivity"
     }
   ]
 }

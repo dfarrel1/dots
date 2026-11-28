@@ -1,0 +1,8 @@
+{
+  "name": "lens",
+  "version": "0.1.0",
+  "description": "Watch a Claude Code session: narrated cards (what, why, evidence, highlighted snippet, concept), intent checks, a timed step log, and a file browser with key-parts view.",
+  "author": { "name": "dfarrel1" },
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}

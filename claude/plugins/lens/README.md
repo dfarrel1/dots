@@ -1,0 +1,52 @@
+# lens
+
+A Claude Code mod that makes a working session readable while you watch it.
+
+Claude Code shows tool calls as collapsed one-line rows and the model's reasoning as a grey one-line
+summary. lens draws its own rows in the conversation, built from the session's reasoning and tool
+results. The working model never reads these rows and spends no tokens on them; a small model (Haiku)
+writes the narration in the background, at most one card every 35 seconds.
+
+## Modes
+
+| Command | What you see |
+|---|---|
+| `/lens guide` (default) | Narrated cards: a headline naming the file or command, one or two sentences of insight, an evidence label, the deciding lines as syntax-highlighted code, and a **Concept** line that teaches the idea underneath. Every six cards, an **Intent check**: the goal restated from your prompts, how the recent work serves it, and what is unverified or missing. |
+| `/lens watch` | A timed step log: `✓`/`✗` for every tool call with clock time and duration, the first error line on a failure, and a live timer in the status line for anything still running. |
+| `/lens both` | Both of the above. |
+| `/lens off` | Nothing. |
+| `/lens default <mode>` | The mode new sessions start in (`guide` unless set). The four commands above change only the current session. |
+| `/lens files` | A pane listing every file the session read or changed, newest first. Press its number to open it in **key parts** view: the important ranges, each with a one-line reason, and the rest collapsed. `m` switches to the full file, `j`/`k` scroll, `b` goes back, Esc closes. |
+| `/lens example` | Sample output for the current mode. |
+| `/lens persona <who is watching>` | Tunes the narration to the reader, for example `/lens persona a new team member who knows Python but not Kubernetes`. |
+
+### Evidence labels
+
+| Label | Meaning |
+|---|---|
+| `● verified` | Shown by a command's output, a test, a measurement, or an external source named in the session. |
+| `◐ inferred` | Reasoned from partial evidence and not yet checked. |
+| `○ guess` | The agent is proceeding on an assumption to get through the work. |
+
+## Install
+
+```
+/plugin marketplace add dfarrel1/dots
+/plugin install lens@dots
+```
+
+Turn on thinking summaries so the narrator can read the model's reasoning; with them off, the API
+redacts it and lens narrates from tool calls and messages alone:
+
+```json
+{ "showThinkingSummaries": true }
+```
+
+## How it works
+
+- `turn.step` reads the model's streamed thinking and text without changing them.
+- `tool.call` times every call and records its result; this is the step log and the narrator's input.
+- A background timer sends recent events to Haiku with `$.model.complete` and places the card it
+  returns with `$.ui.place`; `ui.render` draws it, with code in the engine's own highlighter.
+
+Requires Claude Code 2.1.314 or later with mods enabled (on by default in the terminal from 2.1.287).
