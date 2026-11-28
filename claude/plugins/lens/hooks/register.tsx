@@ -46,6 +46,13 @@ let latestPrompt = ''
 let lastIntent = ''
 let narrating = false
 let offeredWatch = false
+const spent = { calls: 0, input: 0, output: 0 }
+const tally = (res: any) => {
+  const u = res?.usage || {}
+  spent.calls += 1
+  spent.input += (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0)
+  spent.output += u.output_tokens || 0
+}
 let seq = 0
 
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + ' …' : s)
@@ -168,6 +175,7 @@ async function narrate($: any) {
       timeoutMs: 30_000,
     })
     lastNarration = Date.now()
+    tally(res)
     if (!res.isAnswered) return
     const j = parseJson(res.text)
     if (!j || typeof j.headline !== 'string') return
@@ -199,6 +207,7 @@ async function narrate($: any) {
         maxTokens: 400,
         timeoutMs: 30_000,
       })
+      tally(ir)
       const k = ir.isAnswered ? parseJson(ir.text) : null
       if (k && typeof k.intent === 'string') {
         lastIntent = k.intent
@@ -245,6 +254,7 @@ async function openFile($: any, path: string) {
   const numbered = lines.slice(0, 1500).map((l, i) => `${i + 1}: ${l}`).join('\n').slice(0, 60_000)
   const persona = ((await $.store.get('persona')) as string) || DEFAULT_PERSONA
   const res = await $.model.complete({ model: NARRATOR_MODEL, system: KEY_SYSTEM(persona), prompt: `File: ${path}\n\n${numbered}`, maxTokens: 600, timeoutMs: 30_000 })
+  tally(res)
   const j = res.isAnswered ? parseJson(res.text) : null
   const ranges: KeyRange[] = Array.isArray(j?.ranges)
     ? j.ranges
@@ -345,6 +355,9 @@ export const register: Register = on => {
       await $.store.set('mode', d)
       return { text: `new sessions start in ${d} mode (this session unchanged; /lens ${d} switches it).` }
     }
+    if (verb === 'cost') {
+      return { text: `Narrator (Haiku) this session: ${spent.calls} calls, ${spent.input.toLocaleString()} input + ${spent.output.toLocaleString()} output tokens. The working model reads none of lens's rows.` }
+    }
     if (verb === 'example') {
       await showExample($, await read($, modeAtom))
       return { text: 'Example shown above.' }
@@ -365,7 +378,8 @@ export const register: Register = on => {
         '/lens both   guide + watch     /lens off   nothing   (this session only)\n' +
         '/lens default <mode>   the mode new sessions start in\n' +
         '/lens files   browse every file this session read or changed, key parts or full\n' +
-        '/lens example   show sample output     /lens persona <who is watching>   tune the narration',
+        '/lens example   show sample output     /lens persona <who is watching>   tune the narration\n' +
+        '/lens cost   the narrator\'s token use in this session',
     }
   })
 

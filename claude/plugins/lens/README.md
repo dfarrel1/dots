@@ -18,6 +18,7 @@ writes the narration in the background, at most one card every 35 seconds.
 | `/lens default <mode>` | The mode new sessions start in (`guide` unless set). The four commands above change only the current session. |
 | `/lens files` | A pane listing every file the session read or changed, newest first. Press its number to open it in **key parts** view: the important ranges, each with a one-line reason, and the rest collapsed. `m` switches to the full file, `j`/`k` scroll, `b` goes back, Esc closes. |
 | `/lens example` | Sample output for the current mode. |
+| `/lens cost` | The narrator's token use in this session (Haiku calls, input and output tokens). |
 | `/lens persona <who is watching>` | Tunes the narration to the reader, for example `/lens persona a new team member who knows Python but not Kubernetes`. |
 
 ### Evidence labels
