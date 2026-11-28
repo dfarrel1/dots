@@ -1,0 +1,28 @@
+export type Evidence = { level: 'verified' | 'inferred' | 'guess'; basis: string }
+export type Snippet = { language: string; code: string; ref: string; path?: string; startLine?: number; format?: 'source' | 'diff' }
+export type Card =
+  | { id: string; kind: 'beat'; at: number; headline: string; insight: string; evidence: Evidence | null; snippet: Snippet | null; concept: string | null; more?: string | null }
+  | { id: string; kind: 'intent'; at: number; intent: string; realization: string; gaps: string }
+  | { id: string; kind: 'step'; at: number; ok: boolean; tool: string; label: string; ms: number; detail: string }
+  | { id: string; kind: 'note'; at: number; text: string }
+  | { id: string; kind: 'decision'; at: number; cls: 'design' | 'accountability' | 'default'; title: string; why: string; options: DecisionOption[]; ifSilent: string; askId?: string; doc?: string }
+  | { id: string; kind: 'diff'; at: number; path: string; diff: string; added: number; removed: number }
+export type Spent = { calls: number; input: number; output: number }
+export type DecisionTag = 'shortcut' | 'durable' | 'risk-live' | 'risk-deps'
+export type DecisionOption = { name: string; consequence: string; tags: DecisionTag[]; tradeoffs?: string[]; recommended: boolean }
+export type Ask = {
+  id: string; sessionId: string; session: string; machine: string; at: number
+  cls: 'design' | 'accountability'; title: string; why: string; options: DecisionOption[]; ifSilent: string
+  status: 'open' | 'answered' | 'dismissed'; answer?: string; answeredAt?: number; delivered?: boolean
+}
+export type AskView = { selected: string | null }
+export type Mode = 'guide' | 'watch' | 'both' | 'off'
+export type FileRef = { path: string; tool: string; at: number }
+export type KeyRange = { start: number; end: number; why: string }
+export type FileView = { path: string | null; view: 'key' | 'full'; offset: number }
+
+declare module 'claude-code' {
+  interface PluginState {
+    lens: { cards: Shaped<Card[]>; mode: Mode; files: Shaped<FileRef[]>; fileView: Shaped<FileView>; keyParts: Shaped<Record<string, KeyRange[]>>; fileText: Shaped<Record<string, string>>; spent: Shaped<Spent>; asks: Shaped<Ask[]>; askView: Shaped<AskView>; pulse: Shaped<number[]> }
+  }
+}
