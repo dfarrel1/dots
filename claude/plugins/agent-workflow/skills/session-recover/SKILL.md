@@ -1,0 +1,78 @@
+---
+name: session-recover
+description: Reopen Claude Code sessions that died when the computer restarted, ran out of battery, or the editor or terminal holding them closed. Finds every session that was active recently and has no live process, sorts the finished ones from the ones mid-work, publishes a review page for the finished ones, and reopens the rest in named vertical tabs (iTerm2), restarting the ones the operator names. Use whenever the operator says sessions were lost, killed, closed, or need to be reopened after a restart, crash or power loss.
+allowed-tools: Bash, Read, Write, Artifact
+---
+
+# /session-recover — get lost sessions running again
+
+Tool: `session-recover` (this plugin's `bin/`). Run it with your Bash tool; never hand
+the operator commands to paste.
+
+## 1. Find the dead sessions
+
+```bash
+session-recover scan --hours 24        # widen --hours if the outage was longer
+```
+
+It lists every transcript under `~/.claude/projects/` that changed in the window and
+has no live `claude` process (the registry in `~/.claude/sessions/` plus `ps`), and skips
+the session running the scan. For each: id, project directory, title, last activity,
+the last operator prompt, the last thing the session said, and a `looks finished` hint.
+
+## 2. Sort them
+
+Read each row's last prompt and last words. The hint only matches phrases like
+"closed out clean", "safe to lose", "can be cut off"; judge from the text.
+
+| Class | Signs | What happens |
+|---|---|---|
+| Finished | closed out, parked, "safe to lose", only waiting on an operator decision | review page, not reopened |
+| Mid-work | open PRs it was driving, workers running, "waiting on CI", a question it just asked | reopened |
+
+If the operator gave a number ("about five were done"), check your split against it
+and say where it differs.
+
+## 3. Review page for the finished ones
+
+One HTML artifact: a summary table (session id, subject, last activity, state, waiting on
+the operator), then per session **Completed / Not done / Waiting on you**, built from its
+last message. Use real names (PRs, files, hosts). Publish it with the Artifact tool.
+
+## 4. Reopen the rest
+
+Write one spec per line, `<session-id>|<tab name>|<kick or ->`, and pipe it in:
+
+```bash
+session-recover open <<'EOF'
+<id>|release 1.0 push|kick
+<id>|offboarding driver|-
+EOF
+```
+
+- **Tab name:** two to five words that say what the session is doing. The tool fixes the
+  name so Claude's own title updates can't replace it.
+- **kick:** sends a restart prompt (the computer restarted; check PRs, CI, worktrees,
+  background jobs and restart notes; restart workers; carry on). Use it for the sessions
+  the operator asks to restart. `-` resumes the session idle, waiting for the operator.
+- **Terminal:** iTerm2 with tabs in a vertical list on the left (`brew install --cask iterm2`
+  if it is missing). `--terminal wezterm` puts them in WezTerm tabs along the top instead.
+- Each tab runs `claude --resume <id> --dangerously-skip-permissions` from the session's
+  project directory, staggered 4 s apart.
+
+## Rules the tool already enforces
+
+- **Clean environment.** Every tab unsets `CLAUDE*`, `VSCODE*` and `TERM_PROGRAM*` first.
+  A `claude` started from inside another `claude` inherits `CLAUDE_CODE_CHILD_SESSION`,
+  which turns transcript saving off; the session would be lost again on the next crash.
+- **One process per session.** `open` skips a session that is already running. To move a
+  session to another terminal, close its old tab first, and only when it is idle (no
+  turn in progress, no workers or background jobs listed in its footer), or its current
+  step and its workers stop.
+- **iTerm2 first launch.** The tool launches iTerm2 before scripting it, since a
+  never-opened iTerm2 has no AppleScript commands yet.
+
+## 5. Report
+
+One short reply: the review page link, which tabs were reopened (and which were
+restarted with the prompt), and anything you could not reopen and why.
