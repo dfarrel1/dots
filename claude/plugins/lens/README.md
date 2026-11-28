@@ -17,6 +17,7 @@ writes the narration in the background, at most one card every 35 seconds.
 | `/lens off` | Nothing. |
 | `/lens default <mode>` | The mode new sessions start in (`guide` unless set). The four commands above change only the current session. |
 | `/lens files` | A pane listing every file the session read or changed, newest first. Press its number to open it in **key parts** view: the important ranges, each with a one-line reason, and the rest collapsed. `m` switches to the full file, `j`/`k` scroll, `b` goes back, Esc closes. |
+| `/lens more [n]` | Expand the latest card (or the nth latest): the mechanism step by step, how to check it yourself, pitfalls, and a small diagram where one helps. Each card also has an **explain more** button. |
 | `/lens example` | Sample output for the current mode. |
 | `/lens cost` | The narrator's token use in this session (Haiku calls, input and output tokens). |
 | `/lens persona <who is watching>` | Tunes the narration to the reader, for example `/lens persona a new team member who knows Python but not Kubernetes`. |
@@ -28,6 +29,20 @@ writes the narration in the background, at most one card every 35 seconds.
 | `● verified` | Shown by a command's output, a test, a measurement, or an external source named in the session. |
 | `◐ inferred` | Reasoned from partial evidence and not yet checked. |
 | `○ guess` | The agent is proceeding on an assumption to get through the work. |
+
+## Code
+
+- A card's snippet is read from the real file when the card names one (`path:start-end`): true text and
+  line numbers with two lines of context, under an editor-style header (file, language, line range),
+  drawn at full width below the card in the engine's own highlighter.
+- Every successful Edit becomes a red and green diff card, numbered from where the change now sits in
+  the file, built from the edit itself rather than by the narrator.
+
+## Measured cost
+
+On one real task (read a 500-line file, edit it, verify it) the narrator made 5 Haiku calls, 9,797 input
+and 4,702 output tokens, against 572,468 input and 5,229 output tokens for the working model in the same
+window: about 2.5% by token count, on a cheaper model. `/lens cost` shows the figure for any session.
 
 ## Install
 

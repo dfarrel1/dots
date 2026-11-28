@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Card, Evidence, FileRef, FileView, KeyRange, Mode, Snippet } from '../types'
+import type { Card, Evidence, FileRef, FileView, KeyRange, Mode, Snippet, Spent } from '../types'
 
 // lens: makes a Claude Code session watchable.
 //   guide — narrated cards written by a small model from the session's own reasoning and tool
@@ -19,6 +19,7 @@ const viewAtom = atom({ plugin: 'lens', key: 'fileView' } as const, { path: null
 const keyAtom = atom({ plugin: 'lens', key: 'keyParts' } as const, {} as Record<string, KeyRange[]>, { shape: 'key-1' })
 const textAtom = atom({ plugin: 'lens', key: 'fileText' } as const, {} as Record<string, string>, { shape: 'text-1' })
 const FILES_PANE = 'lens-files'
+const spentAtom = atom({ plugin: 'lens', key: 'spent' } as const, { calls: 0, input: 0, output: 0 } as Spent, { shape: 'spent-1' })
 
 const NARRATOR_MODEL = 'haiku'
 const DEFAULT_PERSONA =
@@ -45,13 +46,17 @@ let firstPrompt = ''
 let latestPrompt = ''
 let lastIntent = ''
 let narrating = false
+const sources = new Map<string, string>() // card id -> the events digest it was written from
 let offeredWatch = false
-const spent = { calls: 0, input: 0, output: 0 }
+let tallyQueue: Spent[] = []
 const tally = (res: any) => {
   const u = res?.usage || {}
-  spent.calls += 1
-  spent.input += (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0)
-  spent.output += u.output_tokens || 0
+  tallyQueue.push({ calls: 1, input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), output: u.output_tokens || 0 })
+}
+async function flushTally($: any) {
+  if (!tallyQueue.length) return
+  const q = tallyQueue; tallyQueue = []
+  await update($, spentAtom, s => q.reduce((a, b) => ({ calls: a.calls + b.calls, input: a.input + b.input, output: a.output + b.output }), s))
 }
 let seq = 0
 
@@ -115,21 +120,23 @@ const SYSTEM = (persona: string) => `You narrate a coding agent's work for a per
 Reader: ${persona}
 From the agent's recent reasoning, messages and tool calls, write ONE card about the most important thing that happened.
 Return ONLY JSON, no prose, with these keys:
-{"headline": one plain sentence naming the specific file/command/host/PR and what was found, changed or decided (max 160 chars),
- "insight": one or two sentences: why it matters or the mechanism behind it,
- "evidence": {"level": "verified" | "inferred" | "guess", "basis": short reason},
+{"headline": one plain sentence naming the specific file/command/host/PR and what was found, changed or decided (max 110 chars),
+ "insight": ONE sentence, max 30 words: why it matters or the mechanism behind it,
+ "evidence": {"level": "verified" | "inferred" | "guess", "basis": max 15 words},
    verified = shown by a command's output, a test, a measurement, or an external source of truth named in the events;
    inferred = reasoned from partial evidence, not yet checked;
    guess = the agent is proceeding on an assumption to get through the work,
- "snippet": {"language": highlighter id (bash, python, rust, go, ts, yaml, json, diff, sql, text), "code": the 3-12 most important real lines copied verbatim from the events, "ref": "path:line" or "command output"} or null,
+ "snippet": {"language": highlighter id (bash, python, rust, go, ts, yaml, json, diff, sql, text), "code": the 5-15 most important real lines copied verbatim from the events, "ref": "path:START-END" (absolute or repo-relative path and the 1-based line range the code came from) or "command output"} or null,
  "concept": one sentence teaching the domain concept this rests on, or null if nothing non-obvious}
-Never invent code or output that is not in the events. Prefer the deciding lines over boilerplate.`
+Never invent code or output that is not in the events. Prefer the deciding lines over boilerplate.
+Be terse: no restating the obvious, no hedging words, no meta commentary about the agent.`
 
 const INTENT_SYSTEM = (persona: string) => `You check a coding agent's work against the operator's intent for a person watching.
 Reader: ${persona}
-Return ONLY JSON: {"intent": the operator's goal restated in one or two plain sentences, from their prompts,
- "realization": how the recent work serves that goal, naming the specific steps,
- "gaps": what is unverified, drifting from the intent, or still missing; "none seen" if nothing}`
+Return ONLY JSON, each value at most 25 words, plain and terse:
+{"intent": the operator's goal, from their prompts,
+ "realization": how the recent work serves it, naming the steps,
+ "gaps": at most two things unverified, drifting or missing, separated by "; " — or "none seen"}`
 
 function parseJson(text: string): any | null {
   const m = text.match(/\{[\s\S]*\}/)
@@ -183,16 +190,20 @@ async function narrate($: any) {
       j.evidence && ['verified', 'inferred', 'guess'].includes(j.evidence.level)
         ? { level: j.evidence.level, basis: String(j.evidence.basis ?? '') }
         : null
-    const sn: Snippet | null =
+    let sn: Snippet | null =
       j.snippet && typeof j.snippet.code === 'string' && j.snippet.code.trim()
         ? { language: String(j.snippet.language || 'text'), code: clip(j.snippet.code, 1600), ref: String(j.snippet.ref ?? '') }
         : null
+    if (sn) sn = await realLines($, sn)
+    const beatId = `b${++seq}`
+    sources.set(beatId, eventsDigest(batch))
+    if (sources.size > 80) sources.delete(sources.keys().next().value as string)
     await addCard($, {
-      id: `b${++seq}`,
+      id: beatId,
       kind: 'beat',
       at: Date.now(),
-      headline: clip(String(j.headline), 220),
-      insight: clip(String(j.insight ?? ''), 500),
+      headline: clip(String(j.headline), 140),
+      insight: clip(String(j.insight ?? ''), 260),
       evidence: ev,
       snippet: sn,
       concept: j.concept ? clip(String(j.concept), 300) : null,
@@ -215,15 +226,87 @@ async function narrate($: any) {
           id: `i${++seq}`,
           kind: 'intent',
           at: Date.now(),
-          intent: clip(k.intent, 400),
-          realization: clip(String(k.realization ?? ''), 500),
-          gaps: clip(String(k.gaps ?? ''), 400),
+          intent: clip(k.intent, 220),
+          realization: clip(String(k.realization ?? ''), 220),
+          gaps: clip(String(k.gaps ?? ''), 220),
         })
       }
     }
   } finally {
     narrating = false
   }
+}
+
+const MORE_SYSTEM = (persona: string) => `You expand one card that narrates a coding agent's work, for the person watching.
+Reader: ${persona}
+Go deeper than the card: explain the mechanism step by step, why it behaves this way, how to check it yourself
+(the exact command or file to look at), and the common pitfalls. Where a picture helps, include a small diagram
+drawn with plain characters inside a fenced code block. Plain text and markdown only, at most about 350 words.
+Use only facts in the card and its source events; mark anything you infer beyond them as inferred.`
+
+async function explainMore($: any, id: string) {
+  const list = await read($, cards)
+  const card = list.find(c => c.id === id)
+  if (!card || card.kind !== 'beat') return 'No card to expand.'
+  if (card.more) return 'Already expanded.'
+  await update($, cards, l => l.map(c => (c.id === id && c.kind === 'beat' ? { ...c, more: '…writing a deeper explanation' } : c)))
+  const persona = ((await $.store.get('persona')) as string) || DEFAULT_PERSONA
+  const res = await $.model.complete({
+    model: NARRATOR_MODEL,
+    system: MORE_SYSTEM(persona),
+    prompt: `Card:\n${card.headline}\n${card.insight}\nEvidence: ${card.evidence ? card.evidence.level + ' — ' + card.evidence.basis : 'none'}\nConcept: ${card.concept ?? ''}\n\nSource events:\n${sources.get(id) ?? '(not kept: the mod reloaded since this card)'}`,
+    maxTokens: 900,
+    timeoutMs: 45_000,
+  })
+  tally(res)
+  const text = res.isAnswered ? res.text.trim() : `Could not expand (${res.reason}).`
+  await update($, cards, l => l.map(c => (c.id === id && c.kind === 'beat' ? { ...c, more: text } : c)))
+  return 'Expanded.'
+}
+
+// Pull the snippet from the actual file when the card names one: true text, true line numbers, a little context.
+async function realLines($: any, sn: Snippet): Promise<Snippet> {
+  const m = sn.ref.match(/^(\S+?\.[A-Za-z0-9]+):(\d+)(?:\s*[-–]\s*(\d+))?/)
+  if (!m) return sn
+  const path = m[1] ?? ''
+  const a = Number(m[2] ?? '1')
+  const b = m[3] ? Number(m[3]) : a + Math.max(0, sn.code.split('\n').length - 1)
+  try {
+    const text: string = await $.fs.read(path)
+    const lines = text.split('\n')
+    const start = Math.max(1, Math.min(a, b) - 2)
+    const end = Math.min(lines.length, Math.max(a, b) + 2, start + 24)
+    if (start > lines.length) return sn
+    return { ...sn, path, startLine: start, code: lines.slice(start - 1, end).join('\n'), language: langOf(path) || sn.language, ref: `${path}:${start}-${end}` }
+  } catch {
+    return { ...sn, path, startLine: a }
+  }
+}
+
+// A unified diff for an Edit call, numbered from where the new text now sits in the file.
+async function editDiff($: any, path: string, oldS: string, newS: string): Promise<{ diff: string; added: number; removed: number } | null> {
+  if (typeof oldS !== 'string' || typeof newS !== 'string') return null
+  let at = 1
+  try {
+    const text: string = await $.fs.read(path)
+    const idx = text.indexOf(newS)
+    if (idx >= 0) at = text.slice(0, idx).split('\n').length
+  } catch {}
+  const o = oldS.split('\n')
+  const n = newS.split('\n')
+  // trim shared leading/trailing lines so the hunk shows only what changed, with up to 2 lines of context
+  let pre = 0
+  while (pre < o.length - 1 && pre < n.length - 1 && o[pre] === n[pre]) pre++
+  let suf = 0
+  while (suf < o.length - pre - 1 && suf < n.length - pre - 1 && o[o.length - 1 - suf] === n[n.length - 1 - suf]) suf++
+  const ctxPre = Math.min(pre, 2), ctxSuf = Math.min(suf, 2)
+  const oMid = o.slice(pre, o.length - suf), nMid = n.slice(pre, n.length - suf)
+  const head = o.slice(pre - ctxPre, pre), tail = o.slice(o.length - suf, o.length - suf + ctxSuf)
+  const startO = at + pre - ctxPre, startN = startO
+  const body = [...head.map(l => ' ' + l), ...oMid.map(l => '-' + l), ...nMid.map(l => '+' + l), ...tail.map(l => ' ' + l)]
+  const cut = body.length > 60 ? [...body.slice(0, 60)] : body
+  const hdr = `@@ -${startO},${head.length + oMid.length + tail.length} +${startN},${head.length + nMid.length + tail.length} @@`
+  return { diff: [hdr, ...cut].join('\n'), added: nMid.length, removed: oMid.length }
 }
 
 const LANG: Record<string, string> = { ts: 'ts', tsx: 'tsx', js: 'js', py: 'python', rs: 'rust', go: 'go', sh: 'bash', yml: 'yaml', yaml: 'yaml', json: 'json', md: 'markdown', sql: 'sql', toml: 'toml', html: 'html', css: 'css', tf: 'hcl' }
@@ -311,7 +394,7 @@ export const register: Register = on => {
     if (saved) await update($, modeAtom, () => saved)
     // Background worker: narration and the running-step timer outlive any one dispatch.
     $.clock.every(4000, () => {
-      void narrate($)
+      void narrate($).then(() => flushTally($))
     })
     $.clock.every(1000, () => {
       void (async () => {
@@ -355,8 +438,17 @@ export const register: Register = on => {
       await $.store.set('mode', d)
       return { text: `new sessions start in ${d} mode (this session unchanged; /lens ${d} switches it).` }
     }
+    if (verb === 'more') {
+      const n = Math.max(1, Number(rest[0] || 1) | 0)
+      const beats = (await read($, cards)).filter(c => c.kind === 'beat')
+      const target = beats[beats.length - n]
+      if (!target) return { text: 'No narrated card to expand yet.' }
+      return { text: await explainMore($, target.id) }
+    }
     if (verb === 'cost') {
-      return { text: `Narrator (Haiku) this session: ${spent.calls} calls, ${spent.input.toLocaleString()} input + ${spent.output.toLocaleString()} output tokens. The working model reads none of lens's rows.` }
+      await flushTally($)
+      const sp = await read($, spentAtom)
+      return { text: `Narrator (Haiku) this session: ${sp.calls} calls, ${sp.input.toLocaleString()} input + ${sp.output.toLocaleString()} output tokens. The working model reads none of lens's rows.` }
     }
     if (verb === 'example') {
       await showExample($, await read($, modeAtom))
@@ -379,6 +471,7 @@ export const register: Register = on => {
         '/lens default <mode>   the mode new sessions start in\n' +
         '/lens files   browse every file this session read or changed, key parts or full\n' +
         '/lens example   show sample output     /lens persona <who is watching>   tune the narration\n' +
+        '/lens more [n]   expand the latest card (or the nth latest): mechanism, how to check it, a diagram\n' +
         '/lens cost   the narrator\'s token use in this session',
     }
   })
@@ -418,6 +511,10 @@ export const register: Register = on => {
       const out = String(ran?.text ?? ran?.deny ?? (ran?.result !== undefined ? JSON.stringify(ran.result) : ''))
       pending.push({ kind: 'tool', tool, label, input: inputFor(tool, e as any), ok, ms, out: clip(out, 3000) })
       if (pending.length > 60) pending.splice(0, pending.length - 60)
+      if (ok && tool === 'Edit' && (await read($, modeAtom)) !== 'off') {
+        const d = await editDiff($, String((e as any).file_path), (e as any).old_string, (e as any).new_string)
+        if (d) await addCard($, { id: `d${++seq}`, kind: 'diff', at: Date.now(), path: String((e as any).file_path), ...d })
+      }
       const fp = (e as any).file_path ?? (e as any).notebook_path
       if (typeof fp === 'string' && ['Read', 'Write', 'Edit', 'NotebookEdit'].includes(tool)) {
         await update($, filesAtom, list => [{ path: fp, tool, at: Date.now() }, ...list.filter(f => f.path !== fp)].slice(0, 100))
@@ -506,7 +603,7 @@ export const register: Register = on => {
     const list = await read($, cards)
     const card = list.find(c => c.id === id)
     if (!card) return next(e)
-    const { Box, Text, Code } = $.ui.resolve(e) as any
+    const { Box, Text, Code, Button, Markdown } = $.ui.resolve(e) as any
 
     if (card.kind === 'note') return <Text dimColor italic>{card.text}</Text>
 
@@ -521,6 +618,20 @@ export const register: Register = on => {
             <Text color={card.ms > 60_000 ? 'yellow' : undefined} dimColor={card.ms <= 60_000}>({dur(card.ms)})</Text>
           </Text>
           {card.detail ? <Text color="red">   {card.detail}</Text> : null}
+        </Box>
+      )
+    }
+
+    if (card.kind === 'diff') {
+      return (
+        <Box flexDirection="column">
+          <Text>
+            <Text backgroundColor="blue" color="white" bold> {card.path.split('/').pop()} </Text>
+            <Text color="green" bold>  +{card.added}</Text>
+            <Text color="red" bold> −{card.removed}</Text>
+            <Text dimColor>  {card.path}</Text>
+          </Text>
+          <Code source={card.diff} format="diff" path={card.path} wrap="truncate-end" />
         </Box>
       )
     }
@@ -543,28 +654,64 @@ export const register: Register = on => {
           ? { mark: '◐ inferred', color: 'yellow' }
           : { mark: '○ guess', color: 'magenta' }
       : null
+    // Box holds the words (headline, insight, evidence, concept); code sits below it at full width.
+    const KNOWN = new Set(['bash','sh','shell','python','py','rust','rs','go','ts','tsx','typescript','js','javascript','jsx','yaml','yml','json','diff','sql','toml','html','css','markdown','md','hcl','c','cpp','java','kotlin','ruby','swift'])
+    const sn = card.snippet
+    const lineMatch = sn?.ref.match(/^([^\s:]+\.[A-Za-z0-9]+):(\d+)/)
+    const refPath = lineMatch?.[1]
+    const refLine = lineMatch ? Number(lineMatch[2]) : undefined
+    const lang = sn && KNOWN.has(sn.language.toLowerCase()) ? sn.language.toLowerCase() : undefined
+    const isDiff = !!sn && (sn.language === 'diff' || /^@@ /m.test(sn.code))
     return (
-      <Box flexDirection="column" borderStyle="round" borderColor="blue" paddingX={1}>
-        <Text bold color="blue">▸ {card.headline}</Text>
-        {card.insight ? <Text>{card.insight}</Text> : null}
-        {badge ? (
-          <Text>
-            <Text color={badge.color} bold>{badge.mark}</Text>
-            <Text dimColor> — {card.evidence!.basis}</Text>
-          </Text>
-        ) : null}
-        {card.snippet ? (
-          <Box flexDirection="column">
-            {card.snippet.ref ? <Text dimColor>{card.snippet.ref}</Text> : null}
-            <Code source={card.snippet.code} language={card.snippet.language} />
+      <Box flexDirection="column">
+        <Box flexDirection="column" borderStyle="round" borderColor="blue" paddingX={1}>
+          <Text bold color="blue">▸ {card.headline}</Text>
+          {card.insight ? <Text>{card.insight}</Text> : null}
+          {badge ? (
+            <Text>
+              <Text color={badge.color} bold>{badge.mark}</Text>
+              <Text dimColor> — {card.evidence!.basis}</Text>
+            </Text>
+          ) : null}
+          {card.concept ? (
+            <Text>
+              <Text color="cyan" bold>Concept: </Text>
+              <Text>{card.concept}</Text>
+            </Text>
+          ) : null}
+        </Box>
+        {sn ? (
+          <Box flexDirection="column" paddingLeft={2}>
+            {sn.path ? (
+              <Text>
+                <Text backgroundColor="blue" color="white" bold> {sn.path.split('/').pop()} </Text>
+                <Text dimColor>  {langOf(sn.path) || sn.language} · lines {sn.startLine}–{(sn.startLine ?? 1) + sn.code.split('\n').length - 1} · {sn.path}</Text>
+              </Text>
+            ) : sn.ref ? (
+              <Text>
+                <Text backgroundColor="gray" color="white" bold> {sn.ref} </Text>
+              </Text>
+            ) : null}
+            <Code
+              source={sn.code}
+              language={isDiff ? undefined : (sn.path ? langOf(sn.path) || lang : lang)}
+              path={sn.path ?? refPath}
+              startLine={isDiff ? undefined : (sn.startLine ?? refLine)}
+              format={isDiff ? 'diff' : 'source'}
+              wrap="truncate-end"
+            />
           </Box>
         ) : null}
-        {card.concept ? (
-          <Text>
-            <Text color="cyan" bold>Concept: </Text>
-            <Text>{card.concept}</Text>
-          </Text>
-        ) : null}
+        {card.more ? (
+          <Box flexDirection="column" paddingLeft={2}>
+            <Text color="cyan" bold>Deeper</Text>
+            <Markdown text={card.more} />
+          </Box>
+        ) : (
+          <Box paddingLeft={2}>
+            <Button key={`more-${card.id}`} plain dimColor onPress={() => explainMore($, card.id)}>[ explain more ]  or /lens more</Button>
+          </Box>
+        )}
       </Box>
     )
   })
