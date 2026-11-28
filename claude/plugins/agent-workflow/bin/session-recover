@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""session-recover: find Claude Code sessions that died with their terminal and reopen them.
+
+  session-recover scan [--hours N] [--json]
+      Sessions whose transcript changed in the last N hours (default 24) and that
+      have no live claude process. Prints id, project, title, last activity, the
+      last operator prompt and the last thing the session said, so whoever runs it
+      can judge which were finished and which were mid-work.
+
+  session-recover open [--terminal iterm|wezterm] [--prompt-file F] < specs
+      One spec per line:  <session-id>|<tab name>|<kick|->
+      Opens each session in its own named tab (iTerm2 vertical tabs by default),
+      resumed with `claude --resume <id> --dangerously-skip-permissions`, from the
+      project directory it was started in. `kick` also sends the restart prompt so
+      the session checks what survived and carries on; `-` resumes it idle.
+
+  session-recover live
+      Live sessions (pid, session id, name, cwd).
+
+  session-recover name <session-id> "<tab name>"     record a tab name (and apply it now)
+  session-recover keep-names [--once] [--every 5]
+      Keep iTerm2 tab names: its built-in Claude trigger retitles tabs "Chat". `open` records
+      each tab's name and starts this loop in the background.
+
+Every tab starts with CLAUDE*/VSCODE*/TERM_PROGRAM* variables cleared: a claude
+started from inside another claude inherits CLAUDE_CODE_CHILD_SESSION and turns
+transcript saving off, which loses the session again on the next crash.
+"""
+import argparse, glob, json, os, re, shlex, subprocess, sys, time
+
+HOME = os.path.expanduser("~")
+PROJECTS = os.path.join(HOME, ".claude", "projects")
+SESSIONS = os.path.join(HOME, ".claude", "sessions")
+STATE = os.path.join(HOME, ".claude", "session-recover")
+DEFAULT_PROMPT = (
+    "This computer restarted (or the terminal holding this session closed) and killed this "
+    "session and every teammate or background job it was running. Check what survived: your "
+    "PRs and their CI, worktrees, background jobs, any message bus or restart notes you use. "
+    "Restart any workers you still need, and continue the work from where you left off."
+)
+SAFE_HINTS = re.compile(
+    r"closed out clean|safe to (lose|close)|can be cut off|picked up cold|nothing (is )?lost|"
+    r"session is clean|no loose ends|parked", re.I)
+
+
+def pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def live_sessions():
+    out = {}
+    for f in glob.glob(os.path.join(SESSIONS, "*.json")):
+        try:
+            d = json.load(open(f))
+        except Exception:
+            continue
+        if d.get("sessionId") and pid_alive(d.get("pid")):
+            out[d["sessionId"]] = d
+    # also catch `claude --resume <id>` processes with no registry file
+    try:
+        ps = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout
+        for m in re.finditer(r"claude .*--resume[ =]([0-9a-f-]{36})", ps):
+            out.setdefault(m.group(1), {"sessionId": m.group(1), "pid": "?", "cwd": "?"})
+    except Exception:
+        pass
+    return out
+
+
+def registry_cwd():
+    """Last known start directory per session id, from the session registry."""
+    cwd = {}
+    for f in glob.glob(os.path.join(SESSIONS, "*.json")):
+        try:
+            d = json.load(open(f))
+            cwd[d["sessionId"]] = d.get("cwd")
+        except Exception:
+            pass
+    return cwd
+
+
+def summarize(path):
+    title = first_cwd = None
+    users, last_text, last_ts, n = [], None, None, 0
+    for line in open(path, errors="replace"):
+        try:
+            d = json.loads(line)
+        except Exception:
+            continue
+        t = d.get("type")
+        if t in ("summary", "custom-title", "ai-title"):
+            title = d.get("customTitle") or d.get("aiTitle") or d.get("summary") or title
+        last_ts = d.get("timestamp") or last_ts
+        if d.get("isSidechain"):
+            continue
+        if first_cwd is None and d.get("cwd"):
+            first_cwd = d["cwd"]
+        m = d.get("message") or {}
+        if t == "user" and not d.get("isMeta"):
+            c = m.get("content")
+            if isinstance(c, list):
+                c = " ".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text")
+            if isinstance(c, str) and c.strip() and not c.lstrip().startswith("<") \
+                    and not c.startswith("This session is being continued"):
+                users.append(" ".join(c.split())[:240])
+                n += 1
+        elif t == "assistant":
+            for x in m.get("content") or []:
+                if isinstance(x, dict) and x.get("type") == "text" and x["text"].strip():
+                    last_text = x["text"].strip()
+    return {"title": title, "first_cwd": first_cwd, "prompts": n,
+            "last_prompt": users[-1] if users else "", "last_said": last_text or "",
+            "last_ts": last_ts}
+
+
+def project_dir(sid, info, reg):
+    """The directory `claude --resume` must run from: the one whose encoded name is the project folder."""
+    folder = os.path.basename(os.path.dirname(info["path"]))
+    for cand in (reg.get(sid), info.get("first_cwd")):
+        if cand and re.sub(r"[^A-Za-z0-9]", "-", cand) == folder and os.path.isdir(cand):
+            return cand
+    return reg.get(sid) or info.get("first_cwd") or HOME
+
+
+def cmd_scan(a):
+    live, reg, me = live_sessions(), registry_cwd(), os.environ.get("CLAUDE_CODE_SESSION_ID")
+    cutoff = time.time() - a.hours * 3600
+    rows = []
+    for p in glob.glob(os.path.join(PROJECTS, "*", "*.jsonl")):
+        sid = os.path.basename(p)[:-6]
+        if os.path.getmtime(p) < cutoff or sid in live or sid == me or os.path.getsize(p) < 20000:
+            continue
+        info = summarize(p)
+        info.update(id=sid, path=p, mtime=os.path.getmtime(p))
+        info["cwd"] = project_dir(sid, info, reg)
+        info["looks_finished"] = bool(SAFE_HINTS.search(info["last_said"]))
+        rows.append(info)
+    rows.sort(key=lambda r: -r["mtime"])
+    if a.json:
+        json.dump(rows, sys.stdout, indent=1)
+        return
+    print(f"{len(rows)} dead session(s) active in the last {a.hours:g}h (live sessions skipped: {len(live)})\n")
+    for r in rows:
+        print(f"== {r['id']}  {r['title'] or '(no title)'}")
+        print(f"   project {r['cwd']}  | last {time.strftime('%m-%d %H:%M', time.localtime(r['mtime']))}"
+              f"  | prompts {r['prompts']}  | looks finished: {'yes' if r['looks_finished'] else 'no'}")
+        print(f"   last prompt: {r['last_prompt'][:200]}")
+        said = " ".join(r["last_said"].split())
+        print(f"   last said:   {said[:600]}\n")
+
+
+def launcher(sid, cwd, kick, prompt_file):
+    os.makedirs(STATE, exist_ok=True)
+    path = os.path.join(STATE, f"resume-{sid}.sh")
+    cmd = f"claude --resume {sid} --dangerously-skip-permissions"
+    if kick:
+        cmd += f' "$(cat {shlex.quote(prompt_file)})"'
+    with open(path, "w") as f:
+        f.write("#!/bin/bash -l\n"
+                "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
+                f"cd {shlex.quote(cwd)} || exit 1\n{cmd}\nexec bash -l\n")
+    os.chmod(path, 0o755)
+    return path
+
+
+ITERM_PROFILE = {
+    "Profiles": [{
+        "Name": "claude-session", "Guid": "claude-session-recover",
+        "Allow Title Setting": False,   # the tab keeps the name we give it
+        "Title Components": 1,          # show the session name only
+    }]
+}
+
+
+def ensure_iterm():
+    if not os.path.isdir("/Applications/iTerm.app"):
+        sys.exit("iTerm2 is not installed: brew install --cask iterm2 (or use --terminal wezterm)")
+    d = os.path.join(HOME, "Library", "Application Support", "iTerm2", "DynamicProfiles")
+    os.makedirs(d, exist_ok=True)
+    json.dump(ITERM_PROFILE, open(os.path.join(d, "claude-session.json"), "w"), indent=1)
+    subprocess.run(["defaults", "write", "com.googlecode.iterm2", "TabViewType", "-int", "2"])  # tabs on the left
+    # A never-launched iTerm2 has no AppleScript dictionary yet; launch it first.
+    subprocess.run(["open", "-a", "iTerm"])
+    time.sleep(4)
+
+
+def osa_str(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def open_iterm(specs):
+    ensure_iterm()
+    # Add tabs to the front iTerm2 window when one exists, so later moves join the same list.
+    lines = ['tell application "iTerm2"', "activate", "delay 1",
+             "if (count of windows) is 0 then",
+             f'set w to (create window with profile "claude-session" command {osa_str("/bin/bash -l " + specs[0][0])})',
+             f"tell current session of w to set name to {osa_str(specs[0][1])}",
+             "set rest to 2", "else", "set w to current window", "set rest to 1", "end if", "delay 4"]
+    for i, (script, name) in enumerate(specs, start=1):
+        cmd = osa_str(f"/bin/bash -l {script}")
+        lines.append(f"if {i} >= rest then")
+        lines.append(f'tell w to set t to (create tab with profile "claude-session" command {cmd})')
+        lines.append(f"tell current session of t to set name to {osa_str(name)}")
+        lines.append("delay 4")  # stagger: each resume reads a large transcript
+        lines.append("end if")
+    lines.append("end tell")
+    r = subprocess.run(["osascript", "-"], input="\n".join(lines), capture_output=True, text=True)
+    if r.returncode:
+        sys.exit("osascript failed: " + r.stderr.strip())
+
+
+def open_wezterm(specs):
+    for script, name in specs:
+        pane = subprocess.run(["wezterm", "cli", "spawn", "--", "/bin/bash", "-l", script],
+                              capture_output=True, text=True, timeout=60).stdout.strip()
+        if pane:
+            subprocess.run(["wezterm", "cli", "set-tab-title", "--pane-id", pane, name])
+        time.sleep(4)
+
+
+def cmd_open(a):
+    prompt_file = a.prompt_file or os.path.join(STATE, "kickoff.txt")
+    if not a.prompt_file:
+        os.makedirs(STATE, exist_ok=True)
+        open(prompt_file, "w").write(DEFAULT_PROMPT + "\n")
+    live, reg = live_sessions(), registry_cwd()
+    specs = []
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw or raw.startswith("#"):
+            continue
+        sid, name, mode = (raw.split("|") + ["", "-"])[:3]
+        sid, name, mode = sid.strip(), name.strip(), mode.strip()
+        if sid in live:
+            print(f"skip {sid}: already running (pid {live[sid].get('pid')}); close it first")
+            continue
+        paths = glob.glob(os.path.join(PROJECTS, "*", sid + ".jsonl"))
+        if not paths:
+            print(f"skip {sid}: no transcript found")
+            continue
+        info = {"path": paths[0], "first_cwd": summarize(paths[0])["first_cwd"]}
+        cwd = project_dir(sid, info, reg)
+        specs.append((launcher(sid, cwd, mode == "kick", prompt_file), name or sid[:8]))
+        remember_name(sid, name or sid[:8])
+        print(f"open {sid[:8]}  {name:30s} {'kick' if mode == 'kick' else 'idle'}  {cwd}")
+    if specs:
+        (open_wezterm if a.terminal == "wezterm" else open_iterm)(specs)
+        if a.terminal != "wezterm":
+            start_keeper()
+
+
+NAMES_FILE = os.path.join(STATE, "tab-names.json")
+
+
+def load_names():
+    try:
+        return json.load(open(NAMES_FILE))
+    except Exception:
+        return {}
+
+
+def remember_name(sid, name):
+    os.makedirs(STATE, exist_ok=True)
+    names = load_names()
+    names[sid] = name
+    json.dump(names, open(NAMES_FILE, "w"), indent=1)
+
+
+LIST_TABS = """tell application "iTerm2"
+set out to ""
+repeat with w in windows
+repeat with t in tabs of w
+set s to current session of t
+set out to out & (id of s) & (ASCII character 9) & (tty of s) & (ASCII character 9) & (name of s) & (ASCII character 10)
+end repeat
+end repeat
+return out
+end tell"""
+
+
+def keep_names_once(verbose=False):
+    names = load_names()
+    if not names:
+        return 0
+    r = subprocess.run(["osascript", "-e", LIST_TABS], capture_output=True, text=True)
+    fixed = 0
+    for line in r.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3:
+            continue
+        sess_id, tty, current = parts[0], parts[1].replace("/dev/", ""), parts[2]
+        ps = subprocess.run(["ps", "-t", tty, "-o", "command="], capture_output=True, text=True).stdout
+        m = re.search(r"--resume ([0-9a-f-]{36})", ps) or re.search(r"--name (\S+)", ps)
+        want = names.get(m.group(1)) if m else None
+        if want and want != current:
+            subprocess.run(["osascript", "-e",
+                            f'tell application "iTerm2" to repeat with w in windows\nrepeat with t in tabs of w\n'
+                            f'if id of current session of t is "{sess_id}" then set name of current session of t to {osa_str(want)}\n'
+                            f'end repeat\nend repeat'], capture_output=True)
+            fixed += 1
+            if verbose:
+                print(f"renamed {tty}: {current!r} -> {want!r}")
+    return fixed
+
+
+def start_keeper():
+    """Run `keep-names` in the background unless one is already running."""
+    ps = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout
+    if "session-recover keep-names" in ps:
+        return
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "keep-names"], stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def cmd_keep_names(a):
+    if a.once:
+        print(f"{keep_names_once(verbose=True)} tab(s) renamed")
+        return
+    while True:  # iTerm2's Claude trigger retitles tabs "Chat"; put the recorded names back
+        try:
+            keep_names_once()
+        except Exception:
+            pass
+        time.sleep(a.every)
+
+
+def cmd_name(a):
+    remember_name(a.session, a.name)
+    print(f"{a.session[:8]} -> {a.name}; {keep_names_once()} tab(s) renamed")
+    start_keeper()
+
+
+def cmd_live(a):
+    for sid, d in live_sessions().items():
+        print(f"{d.get('pid')}\t{sid}\t{d.get('name', '')}\t{d.get('cwd')}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("scan")
+    s.add_argument("--hours", type=float, default=24)
+    s.add_argument("--json", action="store_true")
+    o = sub.add_parser("open")
+    o.add_argument("--terminal", choices=["iterm", "wezterm"], default="iterm")
+    o.add_argument("--prompt-file")
+    sub.add_parser("live")
+    k = sub.add_parser("keep-names")
+    k.add_argument("--every", type=float, default=5)
+    k.add_argument("--once", action="store_true")
+    nm = sub.add_parser("name")
+    nm.add_argument("session")
+    nm.add_argument("name")
+    a = ap.parse_args()
+    {"scan": cmd_scan, "open": cmd_open, "live": cmd_live, "keep-names": cmd_keep_names, "name": cmd_name}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()
