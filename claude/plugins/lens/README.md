@@ -30,6 +30,25 @@ writes the narration in the background, at most one card every 35 seconds.
 | `◐ inferred` | Reasoned from partial evidence and not yet checked. |
 | `○ guess` | The agent is proceeding on an assumption to get through the work. |
 
+## The band
+
+One line above the prompt in every session: mode, a sparkline of the last 16 steps' durations on a log scale
+(so a slow step stands out), the session's card count, and how many decisions across all sessions need you.
+
+```
+◉ lens guide ┊ steps ▁▂▁▅▂▇▃▁ last 2m45s ┊ 7 cards ┊ ★ 1 needs you
+```
+
+## Decisions and the needs-you queue
+
+Decision cards are classed **design decision**, **your call** (human accountability) or **default** (clear best
+practice, proceeding unless you object). Each shows the recommendation, the other options with their consequences,
+standard tags (shortcut, durable, risk to a live environment, risk to dependent services), free-text trade-offs,
+and what happens if nobody answers. Your-call and design decisions a session waits on go into one queue
+(`~/.claude/lens/asks`, mirrored to the agent bus where one exists). `/lens asks` opens it from any tab: pick an
+option and the answer reaches the waiting session as its next prompt. The tab that last opened the queue raises a
+macOS notification for each new ask. `/lens doc` writes a one-page HTML explainer of a decision and opens it.
+
 ## Code
 
 - A card's snippet is read from the real file when the card names one (`path:start-end`): true text and

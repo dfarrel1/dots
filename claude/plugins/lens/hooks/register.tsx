@@ -20,6 +20,14 @@ const keyAtom = atom({ plugin: 'lens', key: 'keyParts' } as const, {} as Record<
 const textAtom = atom({ plugin: 'lens', key: 'fileText' } as const, {} as Record<string, string>, { shape: 'text-1' })
 const FILES_PANE = 'lens-files'
 const ASKS_PANE = 'lens-asks'
+const pulseAtom = atom({ plugin: 'lens', key: 'pulse' } as const, [] as number[], { shape: 'pulse-1' })
+const SPARK = '▁▂▃▄▅▆▇█'
+const spark = (xs: number[]) => {
+  if (!xs.length) return ''
+  const ls = xs.map(x => Math.log10(Math.max(100, x)))
+  const lo = Math.min(...ls), hi = Math.max(...ls)
+  return ls.map(v => SPARK[hi - lo < 0.01 ? 0 : Math.round(((v - lo) / (hi - lo)) * 7)]).join('')
+}
 const asksAtom = atom({ plugin: 'lens', key: 'asks' } as const, [] as Ask[], { shape: 'asks-1' })
 const askViewAtom = atom({ plugin: 'lens', key: 'askView' } as const, { selected: null } as AskView, { shape: 'askview-1' })
 const spentAtom = atom({ plugin: 'lens', key: 'spent' } as const, { calls: 0, input: 0, output: 0 } as Spent, { shape: 'spent-1' })
@@ -680,6 +688,7 @@ export const register: Register = on => {
     } finally {
       running.delete(id)
       const ms = Date.now() - start
+      await update($, pulseAtom, xs => [...xs, ms].slice(-16))
       const ok = !(ran && (ran.isError || ran.deny))
       const out = String(ran?.text ?? ran?.deny ?? (ran?.result !== undefined ? JSON.stringify(ran.result) : ''))
       pending.push({ kind: 'tool', tool, label, input: inputFor(tool, e as any), ok, ms, out: clip(out, 3000) })
@@ -815,6 +824,24 @@ export const register: Register = on => {
       <Box flexDirection="column">
         {bar}
         {parts.slice(v.offset ? Math.min(parts.length - 1, Math.floor(v.offset / 4)) : 0)}
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const mode = await read($, modeAtom)
+    if (mode === 'off') return next(e)
+    const { Box, Text } = $.ui.resolve(e) as any
+    const xs = await read($, pulseAtom)
+    const n = (await read($, cards)).filter(c => (c.kind === 'beat' || c.kind === 'decision') && !c.id.startsWith('ex')).length
+    const asks = (await read($, asksAtom)).length
+    return (
+      <Box>
+        <Text color="blue" bold>◉ lens </Text>
+        <Text dimColor>{mode} ┊ </Text>
+        {xs.length ? <Text><Text dimColor>steps </Text><Text color="cyan">{spark(xs)}</Text><Text dimColor> last {dur(xs[xs.length - 1] ?? 0)} ┊ </Text></Text> : null}
+        <Text dimColor>{n} cards ┊ </Text>
+        {asks ? <Text color="yellow" bold>★ {asks} needs you</Text> : <Text dimColor>☆ 0 needs you</Text>}
       </Box>
     )
   })
