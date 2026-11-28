@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Card, Evidence, FileRef, FileView, KeyRange, Mode, Snippet, Spent } from '../types'
+import type { Ask, AskView, Card, DecisionOption, DecisionTag, Evidence, FileRef, FileView, KeyRange, Mode, Snippet, Spent } from '../types'
 
 // lens: makes a Claude Code session watchable.
 //   guide — narrated cards written by a small model from the session's own reasoning and tool
@@ -19,6 +19,9 @@ const viewAtom = atom({ plugin: 'lens', key: 'fileView' } as const, { path: null
 const keyAtom = atom({ plugin: 'lens', key: 'keyParts' } as const, {} as Record<string, KeyRange[]>, { shape: 'key-1' })
 const textAtom = atom({ plugin: 'lens', key: 'fileText' } as const, {} as Record<string, string>, { shape: 'text-1' })
 const FILES_PANE = 'lens-files'
+const ASKS_PANE = 'lens-asks'
+const asksAtom = atom({ plugin: 'lens', key: 'asks' } as const, [] as Ask[], { shape: 'asks-1' })
+const askViewAtom = atom({ plugin: 'lens', key: 'askView' } as const, { selected: null } as AskView, { shape: 'askview-1' })
 const spentAtom = atom({ plugin: 'lens', key: 'spent' } as const, { calls: 0, input: 0, output: 0 } as Spent, { shape: 'spent-1' })
 
 const NARRATOR_MODEL = 'haiku'
@@ -127,7 +130,14 @@ Return ONLY JSON, no prose, with these keys:
    inferred = reasoned from partial evidence, not yet checked;
    guess = the agent is proceeding on an assumption to get through the work,
  "snippet": {"language": highlighter id (bash, python, rust, go, ts, yaml, json, diff, sql, text), "code": the 5-15 most important real lines copied verbatim from the events, "ref": "path:START-END" (absolute or repo-relative path and the 1-based line range the code came from) or "command output"} or null,
- "concept": one sentence teaching the domain concept this rests on, or null if nothing non-obvious}
+ "concept": one sentence teaching the domain concept this rests on, or null if nothing non-obvious,
+ "decision": null unless the events show the agent choosing between real alternatives or asking the operator to choose. Then:
+   {"class": "design" (a significant design or architecture choice) | "accountability" (a choice a human must own: people, money, access, production, legal, irreversible or outward-facing actions) | "default" (has a clear best-practice answer; the agent proceeds with it unless the operator objects),
+    "title": the choice as a short question (max 90 chars),
+    "why": one sentence on what hinges on it,
+    "options": 2-4 of {"name": max 8 words, "consequence": one sentence on what choosing it leads to, "tags": any of ["shortcut" (faster now, not the best end state), "durable" (best lasting outcome, costs more time or effort), "risk-live" (risk to a live or production environment), "risk-deps" (risk to interdependent components or services)], "tradeoffs": 0-2 short free-text trade-offs that the tags do not capture (e.g. "faster reads vs a second system to run"), "recommended": true for exactly one},
+    "asks_operator": true if the agent is waiting on, or has asked, the operator to make this choice; else false,
+    "if_silent": what happens if the operator says nothing (max 20 words)}}
 Never invent code or output that is not in the events. Prefer the deciding lines over boilerplate.
 Be terse: no restating the obvious, no hedging words, no meta commentary about the agent.`
 
@@ -178,7 +188,7 @@ async function narrate($: any) {
       model: NARRATOR_MODEL,
       system: SYSTEM(persona),
       prompt: `Operator's request: ${clip(latestPrompt || firstPrompt, 1200)}\n\nRecent events:\n${eventsDigest(batch)}`,
-      maxTokens: 700,
+      maxTokens: 1100,
       timeoutMs: 30_000,
     })
     lastNarration = Date.now()
@@ -208,6 +218,24 @@ async function narrate($: any) {
       snippet: sn,
       concept: j.concept ? clip(String(j.concept), 300) : null,
     })
+    const dz = j.decision
+    if (dz && typeof dz.title === 'string' && Array.isArray(dz.options) && dz.options.length >= 2) {
+      const TAGS: DecisionTag[] = ['shortcut', 'durable', 'risk-live', 'risk-deps']
+      const opts: DecisionOption[] = dz.options.slice(0, 4).map((o: any) => ({
+        name: clip(String(o?.name ?? ''), 80),
+        consequence: clip(String(o?.consequence ?? ''), 220),
+        tags: Array.isArray(o?.tags) ? o.tags.filter((x: any) => TAGS.includes(x)) : [],
+        tradeoffs: Array.isArray(o?.tradeoffs) ? o.tradeoffs.slice(0, 2).map((x: any) => clip(String(x), 90)) : [],
+        recommended: !!o?.recommended,
+      }))
+      if (!opts.some(o => o.recommended) && opts[0]) opts[0].recommended = true
+      const cls = ['design', 'accountability', 'default'].includes(dz.class) ? dz.class : 'design'
+      const decId = `x${++seq}`
+      sources.set(decId, eventsDigest(batch))
+      let askId: string | undefined
+      if (dz.asks_operator && cls !== 'default') askId = await postAsk($, { cls, title: clip(dz.title, 120), why: clip(String(dz.why ?? ''), 220), options: opts, ifSilent: clip(String(dz.if_silent ?? ''), 160) })
+      await addCard($, { id: decId, kind: 'decision', at: Date.now(), cls, title: clip(dz.title, 120), why: clip(String(dz.why ?? ''), 220), options: opts, ifSilent: clip(String(dz.if_silent ?? ''), 160), askId })
+    }
     beatsSinceIntent += 1
     if (beatsSinceIntent >= INTENT_EVERY_BEATS) {
       beatsSinceIntent = 0
@@ -309,6 +337,97 @@ async function editDiff($: any, path: string, oldS: string, newS: string): Promi
   return { diff: [hdr, ...cut].join('\n'), added: nMid.length, removed: oMid.length }
 }
 
+// ── needs-you queue: one folder of asks per machine (~/.claude/lens/asks), mirrored to the agent bus when present ──
+let asksDir = ''
+let me = { sessionId: '', session: '', machine: '' }
+async function sh($: any, argv: string[], stdin?: string) {
+  try { return await $.process.run(argv, { timeoutMs: 8000, stdin }) } catch { return { exitCode: 1, stdout: '', stderr: '' } as any }
+}
+async function initQueue($: any) {
+  const info = await $.session.info().catch(() => ({} as any))
+  const root = info?.configRoot || ((await sh($, ['printenv', 'HOME'])).stdout.trim() + '/.claude')
+  asksDir = `${root}/lens/asks`
+  await sh($, ['mkdir', '-p', asksDir, `${root}/lens/decisions`])
+  const sid = await $.session.id()
+  let label = ''
+  try { label = JSON.parse(await $.fs.read(`${root}/session-recover/tab-names.json`))[sid] || '' } catch {}
+  const cwd = await $.session.cwd()
+  me = { sessionId: sid, session: label || `${cwd.split('/').pop()} · ${clip(oneLine(firstPrompt || ''), 40) || sid.slice(0, 8)}`, machine: (await sh($, ['hostname', '-s'])).stdout.trim() }
+}
+async function postAsk($: any, d: { cls: any; title: string; why: string; options: DecisionOption[]; ifSilent: string }): Promise<string> {
+  await initQueue($) // refresh the label: prompts and tab names exist by now
+  // one open ask per session: a newer decision replaces the one still waiting
+  const mine = (await loadAsks($)).filter(x => x.sessionId === me.sessionId && x.status === 'open')
+  for (const old of mine) await sh($, ['rm', '-f', `${asksDir}/${old.id}.json`])
+  const id = `${Date.now().toString(36)}-${me.sessionId.slice(0, 8)}`
+  const ask: Ask = { id, sessionId: me.sessionId, session: me.session, machine: me.machine, at: Date.now(), status: 'open', ...d }
+  await $.fs.write(`${asksDir}/${id}.json`, JSON.stringify(ask, null, 1))
+  void sh($, ['abus', 'post', '--topic', 'needs-you', '--level', 'info', JSON.stringify(ask)]) // cross-machine mirror; ignored where no bus
+  return id
+}
+async function loadAsks($: any): Promise<Ask[]> {
+  if (!asksDir) await initQueue($)
+  const r = await sh($, ['sh', '-c', `cat "${asksDir}"/*.json 2>/dev/null | tr '\\n' ' ' | sed 's/} {/}\\n{/g'`])
+  const out: Ask[] = []
+  for (const line of r.stdout.split('\n')) { try { const a = JSON.parse(line); if (a && a.id) out.push(a) } catch {} }
+  return out
+}
+async function saveAsk($: any, a: Ask) { await $.fs.write(`${asksDir}/${a.id}.json`, JSON.stringify(a, null, 1)) }
+const askRank = (a: Ask) => (a.cls === 'accountability' ? 0 : 1) * 1e13 + a.at
+const seenAsks = new Set<string>()
+let seededSeen = false
+async function refreshAsks($: any) {
+  const all = await loadAsks($)
+  const open = all.filter(a => a.status === 'open').sort((x, y) => askRank(x) - askRank(y))
+  await update($, asksAtom, () => open)
+  // one session notifies: the one that last opened /lens asks
+  const notifier = (await $.store.get('notifier')) as string | undefined
+  if (!seededSeen) { open.forEach(a => seenAsks.add(a.id)); seededSeen = true }
+  else if (notifier && notifier === me.sessionId) {
+    for (const a of open) {
+      if (seenAsks.has(a.id)) continue
+      seenAsks.add(a.id)
+      void $.ui.notify(`${a.cls === 'accountability' ? 'Your call' : 'Design decision'}: ${a.title}`, { title: `Needs you · ${a.session}` })
+    }
+  } else open.forEach(a => seenAsks.add(a.id))
+  // deliver answers addressed to this session as its next prompt
+  for (const a of all) {
+    if (a.sessionId === me.sessionId && a.status === 'answered' && !a.delivered) {
+      a.delivered = true
+      await saveAsk($, a)
+      await $.prompt.submit({ text: `Operator decision from the needs-you queue: "${a.title}" → ${a.answer}. Proceed on that basis.`, wait: false })
+    }
+  }
+}
+async function answerAsk($: any, a: Ask, answer: string) {
+  await saveAsk($, { ...a, status: answer === 'dismiss' ? 'dismissed' : 'answered', answer, answeredAt: Date.now() })
+  await update($, askViewAtom, () => ({ selected: null }))
+  await refreshAsks($)
+}
+
+const DOC_SYSTEM = `You write a one-page HTML explainer of a decision for the person who must make it.
+Write for a generally intelligent reader with no context: plain, concrete, cold-readable. Return ONLY a complete
+self-contained HTML document (inline CSS, no external resources, light and dark via prefers-color-scheme).
+Sections: the decision in one sentence; why it matters now; each option as a card with what happens, costs, risks
+and who is affected; a comparison table; the recommendation and why; what happens if nobody decides.
+Include one simple inline SVG diagram if a picture helps (flows, dependencies, before/after); keep text in the SVG
+legible. Never invent facts beyond the decision given; mark inferences as inferred. No marketing tone.`
+
+async function decisionDoc($: any, card: any): Promise<string> {
+  if (!asksDir) await initQueue($)
+  await update($, cards, l => l.map(c => (c.id === card.id && c.kind === 'decision' ? { ...c, doc: 'writing…' } : c)))
+  const res = await $.model.complete({ model: 'sonnet', system: DOC_SYSTEM, prompt: JSON.stringify({ class: card.cls, title: card.title, why: card.why, options: card.options, if_silent: card.ifSilent, context: clip(sources.get(card.id) ?? eventsDigest(pending.slice(-20)), 8000) }), maxTokens: 6000, timeoutMs: 120_000 })
+  tally(res)
+  if (!res.isAnswered) { await update($, cards, l => l.map(c => (c.id === card.id && c.kind === 'decision' ? { ...c, doc: `failed (${res.reason})` } : c))); return 'Could not write the page.' }
+  const html = (res.text.match(/<!doctype[\s\S]*<\/html>/i) || res.text.match(/<html[\s\S]*<\/html>/i) || [res.text])[0]
+  const slug = card.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 50).replace(/-+$/, '')
+  const path = `${asksDir.replace(/\/asks$/, '')}/decisions/${new Date().toISOString().slice(0, 10)}-${slug}.html`
+  await $.fs.write(path, html)
+  await sh($, ['open', path])
+  await update($, cards, l => l.map(c => (c.id === card.id && c.kind === 'decision' ? { ...c, doc: path } : c)))
+  return `Opened ${path}`
+}
+
 const LANG: Record<string, string> = { ts: 'ts', tsx: 'tsx', js: 'js', py: 'python', rs: 'rust', go: 'go', sh: 'bash', yml: 'yaml', yaml: 'yaml', json: 'json', md: 'markdown', sql: 'sql', toml: 'toml', html: 'html', css: 'css', tf: 'hcl' }
 const langOf = (path: string) => LANG[(path.split('.').pop() || '').toLowerCase()] || ''
 
@@ -365,6 +484,37 @@ const EXAMPLE: Card[] = [
     snippet: { language: 'text', code: 'psql: error: connection to server at "db-1" (10.0.0.5), port 5432 failed: Connection timed out', ref: 'command output' },
     concept: null,
   },
+  {
+    id: 'exd1', kind: 'decision', at: 0, cls: 'design',
+    title: 'Cache session tokens in Redis or keep them in the database?',
+    why: 'Every API request reads the token, so this sets latency and what breaks if the cache is lost.',
+    options: [
+      { name: 'Database table with an index', consequence: 'One store to run and back up; adds about 2 ms per request.', tags: ['durable'], recommended: true },
+      { name: 'Redis with database fallback', consequence: 'Fastest reads, but a second system to run and a cache-invalidation path to get right.', tags: ['risk-deps'], tradeoffs: ['~1 ms reads vs a second system to run and back up'], recommended: false },
+      { name: 'In-process memory cache', consequence: 'Ships today; tokens disagree across instances and vanish on restart.', tags: ['shortcut'], recommended: false },
+    ],
+    ifSilent: 'Proceeds with the indexed database table.',
+  },
+  {
+    id: 'exd2', kind: 'decision', at: 0, cls: 'accountability',
+    title: 'Run the schema migration on production tonight?',
+    why: 'It locks the orders table for about 40 seconds.',
+    options: [
+      { name: 'Wait for the maintenance window', consequence: 'No customer impact; the fix ships Thursday.', tags: ['durable'], tradeoffs: ['two more days of the bug vs zero checkout failures'], recommended: true },
+      { name: 'Run it now', consequence: 'Fix ships tonight; checkout fails for anyone ordering during the lock.', tags: ['risk-live'], recommended: false },
+    ],
+    ifSilent: 'Waits. Nothing touches production without your yes.',
+  },
+  {
+    id: 'exd3', kind: 'decision', at: 0, cls: 'default',
+    title: 'Pin the new dependency to an exact version?',
+    why: 'Floating versions let an upstream release change the build without a commit.',
+    options: [
+      { name: 'Pin exactly, update by PR', consequence: 'Reproducible builds; updates are deliberate.', tags: ['durable'], recommended: true },
+      { name: 'Allow minor updates', consequence: 'Fewer update PRs; an upstream release can break CI unannounced.', tags: ['shortcut'], recommended: false },
+    ],
+    ifSilent: 'Pins exactly. Say so to choose otherwise.',
+  },
   { id: 'ex3', kind: 'step', at: 0, ok: true, tool: 'Bash', label: 'npm run build', ms: 165_000, detail: '' },
   { id: 'ex4', kind: 'step', at: 0, ok: false, tool: 'Bash', label: 'npm test -- auth', ms: 18_000, detail: '3 failing: token refresh returns 401 after expiry' },
   {
@@ -396,6 +546,10 @@ export const register: Register = on => {
     $.clock.every(4000, () => {
       void narrate($).then(() => flushTally($))
     })
+    void initQueue($)
+    $.clock.every(5000, () => {
+      void refreshAsks($)
+    })
     $.clock.every(1000, () => {
       void (async () => {
         const mode = await read($, modeAtom)
@@ -410,9 +564,11 @@ export const register: Register = on => {
 
   on('prompt.submit', async ($, e, next) => {
     const text = typeof (e as any).text === 'string' ? (e as any).text : ''
-    if (text && !text.startsWith('/')) {
+    if (text && !text.startsWith('/') && !text.startsWith('Operator decision from the needs-you queue')) {
       if (!firstPrompt) firstPrompt = text
       latestPrompt = text
+      // the operator spoke in this session: its open asks are answered here
+      if (asksDir) for (const a of (await loadAsks($)).filter(x => x.sessionId === me.sessionId && x.status === 'open')) await saveAsk($, { ...a, status: 'answered', answer: 'answered in the session', answeredAt: Date.now(), delivered: true })
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -437,6 +593,21 @@ export const register: Register = on => {
       if (!['guide', 'watch', 'both', 'off'].includes(d)) return { text: `New sessions start in: ${((await $.store.get('mode')) as string) || 'guide'}. Set with /lens default guide|watch|both|off` }
       await $.store.set('mode', d)
       return { text: `new sessions start in ${d} mode (this session unchanged; /lens ${d} switches it).` }
+    }
+    if (verb === 'asks') {
+      if (!asksDir) await initQueue($)
+      await $.store.set('notifier', me.sessionId)
+      await refreshAsks($)
+      await update($, askViewAtom, () => ({ selected: null }))
+      await $.ui.open({ id: ASKS_PANE, title: 'needs you · open decisions across sessions', focus: true, closeOnEscape: true })
+      return { text: 'Needs-you queue opened, and this tab now raises a macOS notification for each new ask. Press a number to open an ask, then a letter to answer; p = explain in a page; x = dismiss; b = back.' }
+    }
+    if (verb === 'doc') {
+      const n = Math.max(1, Number(rest[0] || 1) | 0)
+      const ds = (await read($, cards)).filter(c => c.kind === 'decision')
+      const target = ds[ds.length - n]
+      if (!target) return { text: 'No decision card yet.' }
+      return { text: await decisionDoc($, target) }
     }
     if (verb === 'more') {
       const n = Math.max(1, Number(rest[0] || 1) | 0)
@@ -472,6 +643,8 @@ export const register: Register = on => {
         '/lens files   browse every file this session read or changed, key parts or full\n' +
         '/lens example   show sample output     /lens persona <who is watching>   tune the narration\n' +
         '/lens more [n]   expand the latest card (or the nth latest): mechanism, how to check it, a diagram\n' +
+        '/lens asks   the needs-you queue: open decisions from every session, answer in one place\n' +
+        '/lens doc [n]   a one-page HTML explainer of the latest (or nth) decision, opened in the browser\n' +
         '/lens cost   the narrator\'s token use in this session',
     }
   })
@@ -532,6 +705,55 @@ export const register: Register = on => {
       }
     }
   }).catch(($, e, next) => next(e))
+
+  on('ui.render', { component: 'Pane', requestId: ASKS_PANE }, async ($, e) => {
+    const { Box, Text, Button } = $.ui.resolve(e) as any
+    const asks = await read($, asksAtom)
+    const v = await read($, askViewAtom)
+    const sel = v.selected ? asks.find(a => a.id === v.selected) : undefined
+    const badge = (a: Ask) => (a.cls === 'accountability' ? <Text backgroundColor="yellow" color="black" bold> YOUR CALL </Text> : <Text backgroundColor="magenta" color="white" bold> DESIGN </Text>)
+    const age = (a: Ask) => dur(Date.now() - a.at)
+    if (!sel) {
+      if (!asks.length) return <Text dimColor>Nothing needs you right now. Asks appear here when any session is waiting on a decision.</Text>
+      return (
+        <Box flexDirection="column">
+          <Text dimColor>{asks.length} open · your-call first, then oldest · press a number</Text>
+          {asks.slice(0, 9).map((a, i) => (
+            <Button key={`a${i}`} hotkey={String(i + 1)} plain onPress={() => update($, askViewAtom, () => ({ selected: a.id }))}>
+              {i + 1} {badge(a)} <Text bold>{a.title}</Text>
+              <Text dimColor>  {a.session}{a.machine && a.machine !== me.machine ? ` @${a.machine}` : ''} · waiting {age(a)}</Text>
+            </Button>
+          ))}
+        </Box>
+      )
+    }
+    const letters = 'acdefg'
+    return (
+      <Box flexDirection="column">
+        <Text>{badge(sel)} <Text bold>{sel.title}</Text></Text>
+        <Text dimColor>{sel.session}{sel.machine ? ` @${sel.machine}` : ''} · waiting {age(sel)}</Text>
+        {sel.why ? <Text>{sel.why}</Text> : null}
+        {sel.options.map((o, i) => (
+          <Box key={`o${i}`} flexDirection="column">
+            <Button key={`pick${i}`} hotkey={letters[i]} plain onPress={() => answerAsk($, sel, o.name)}>
+              <Text color={o.recommended ? 'green' : undefined} bold>{letters[i]} {o.recommended ? '★ ' : ''}{o.name}</Text>
+              {o.tags.map(tg => <Text key={tg} color={tg === 'shortcut' ? 'yellow' : tg === 'durable' ? 'cyan' : 'red'}>  [{tg === 'risk-live' ? 'risk: live environment' : tg === 'risk-deps' ? 'risk: dependent services' : tg === 'shortcut' ? 'shortcut · not the best end state' : 'durable · costs more time'}]</Text>)}
+            </Button>
+            <Text dimColor>    → {o.consequence}</Text>
+            {o.tradeoffs?.length ? <Text color="blue">    ⇄ {o.tradeoffs.join('  ·  ')}</Text> : null}
+          </Box>
+        ))}
+        {sel.ifSilent ? <Text><Text bold>If you say nothing: </Text>{sel.ifSilent}</Text> : null}
+        <Box>
+          <Button key="page" hotkey="p" onPress={() => decisionDoc($, { id: sel.id, cls: sel.cls, title: sel.title, why: sel.why, options: sel.options, ifSilent: sel.ifSilent })}>p explain in a page</Button>
+          <Text> </Text>
+          <Button key="dismiss" hotkey="x" onPress={() => answerAsk($, sel, 'dismiss')}>x dismiss</Button>
+          <Text> </Text>
+          <Button key="back" hotkey="b" onPress={() => update($, askViewAtom, () => ({ selected: null }))}>b back</Button>
+        </Box>
+      </Box>
+    )
+  })
 
   on('ui.render', { component: 'Pane', requestId: FILES_PANE }, async ($, e) => {
     const { Box, Text, Code, Button } = $.ui.resolve(e) as any
@@ -618,6 +840,53 @@ export const register: Register = on => {
             <Text color={card.ms > 60_000 ? 'yellow' : undefined} dimColor={card.ms <= 60_000}>({dur(card.ms)})</Text>
           </Text>
           {card.detail ? <Text color="red">   {card.detail}</Text> : null}
+        </Box>
+      )
+    }
+
+    if (card.kind === 'decision') {
+      const head =
+        card.cls === 'accountability'
+          ? { label: ' YOUR CALL ', sub: 'human accountability: the agent should not decide this', bg: 'yellow', fg: 'black', border: 'yellow' }
+          : card.cls === 'design'
+            ? { label: ' DESIGN DECISION ', sub: 'a choice that shapes what gets built', bg: 'magenta', fg: 'white', border: 'magenta' }
+            : { label: ' DEFAULT ', sub: 'clear best practice: proceeding unless you object', bg: 'green', fg: 'black', border: 'green' }
+      const TAG = {
+        shortcut: { t: 'shortcut · not the best end state', c: 'yellow' },
+        durable: { t: 'durable · costs more time', c: 'cyan' },
+        'risk-live': { t: 'risk: live environment', c: 'red' },
+        'risk-deps': { t: 'risk: dependent services', c: 'red' },
+      } as const
+      return (
+        <Box flexDirection="column" borderStyle="round" borderColor={head.border} paddingX={1}>
+          <Text>
+            <Text backgroundColor={head.bg} color={head.fg} bold>{head.label}</Text>
+            <Text dimColor>  {head.sub}</Text>
+          </Text>
+          <Text bold>{card.title}</Text>
+          {card.why ? <Text dimColor>{card.why}</Text> : null}
+          {card.options.map((o, i) => (
+            <Box key={`o${i}`} flexDirection="column">
+              <Text>
+                <Text color={o.recommended ? 'green' : undefined} bold={o.recommended}>{o.recommended ? '★ ' : '  '}{o.name}</Text>
+                {o.recommended ? <Text color="green"> (recommended)</Text> : null}
+                {o.tags.map(tg => <Text key={tg} color={TAG[tg].c}>  [{TAG[tg].t}]</Text>)}
+              </Text>
+              <Text dimColor>    → {o.consequence}</Text>
+              {o.tradeoffs?.length ? <Text color="blue">    ⇄ {o.tradeoffs.join('  ·  ')}</Text> : null}
+            </Box>
+          ))}
+          {card.ifSilent ? (
+            <Text>
+              <Text bold>If you say nothing: </Text>
+              <Text>{card.ifSilent}</Text>
+            </Text>
+          ) : null}
+          <Box>
+            <Button key={`doc-${card.id}`} plain dimColor onPress={() => decisionDoc($, card)}>[ explain in a page ]</Button>
+            <Text dimColor>  {card.doc ? (card.doc.startsWith('/') ? `page: ${card.doc}` : card.doc) : '/lens doc'}</Text>
+            {card.askId ? <Text color="yellow">   ● in the needs-you queue (/lens asks)</Text> : null}
+          </Box>
         </Box>
       )
     }
