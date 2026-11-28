@@ -60,6 +60,15 @@ EOF
 - Each tab runs `claude --resume <id> --dangerously-skip-permissions` from the session's
   project directory, staggered 4 s apart.
 
+## Tab names stay put
+
+iTerm2's built-in Claude Code trigger retitles every tab running `claude` to "Chat". `open` records
+each tab's name in `~/.claude/session-recover/tab-names.json` and starts `session-recover keep-names`
+in the background, which puts the recorded name back within 5 seconds whenever something changes it.
+
+- Name a session opened some other way: `session-recover name <session-id> "<tab name>"`.
+- One pass by hand: `session-recover keep-names --once`.
+
 ## Rules the tool already enforces
 
 - **Clean environment.** Every tab unsets `CLAUDE*`, `VSCODE*` and `TERM_PROGRAM*` first.
