@@ -14,7 +14,8 @@ repository at once without stepping on each other:
 ## Install
 
 ```bash
-go install ./agent-tools/work          # from the dots checkout; lands in $GOBIN or $GOPATH/bin
+go install github.com/dfarrel1/dots/agent-tools/work@latest   # lands in $GOBIN or $GOPATH/bin
+# or, from a dots checkout: cd agent-tools/work && go install .
 work --help
 ```
 
@@ -34,6 +35,7 @@ worktrees_dir: .claude/worktrees        # per-session worktrees (/iso, claude-se
 trunk: main                             # the branch work merges into
 bus: ""                                 # named bus shared with sibling repos; empty = one bus per clone
 master_readonly: true                   # read by the plugin's master-worktree guards
+master_guard: warn                      # git-hooks post-checkout: warn, or revert (plain checkout back to trunk, clean tree only)
 ```
 
 A marker that does not parse, a path that leaves the repo, or a bus name with
@@ -54,7 +56,11 @@ replaced by defaults. `claude-adopt` (dots `profile/claude.sh`) writes the marke
 ```
 
 Two PRs touching different tracks write different files, so they never
-conflict. `work migrate` splits a legacy monolithic `<tracker_dir>.yaml` into
+conflict. A record's `name:` (`id:` for decisions) must equal its file name:
+a record with no name or a different one is skipped by reads and makes every
+write refuse, naming the file, until the two agree. A write deletes only a
+record file this process read and then removed; files are written to a temp
+file and renamed into place. `work migrate` splits a legacy monolithic `<tracker_dir>.yaml` into
 this layout; `load` refuses to run while the legacy file exists.
 
 ## Tracks

@@ -50,7 +50,7 @@ Knobs are `AGENT_*`; the older `GOAT_*` names are accepted as aliases.
 ```bash
 claude plugin marketplace add <path to this dots checkout>
 claude plugin install agent-workflow@dots
-go install ./agent-tools/work
+go install github.com/dfarrel1/dots/agent-tools/work@latest
 agent-tools/git-hooks/install-global --apply
 ```
 

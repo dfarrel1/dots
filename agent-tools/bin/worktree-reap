@@ -11,9 +11,15 @@
 #   when its work is preserved elsewhere:
 #     - merged into a remote trunk (any remote; trunk from .claude/agent-workflow.yaml, default main), OR
 #     - already pushed to <remote>/<branch>, OR
-#     - pushed by this script (a `wip:` snapshot is committed first if dirty).
-#   A full local working-tree copy is expensive; a remote branch ref is cheap.
-#   Preserve the work on the remote, then drop the local copy.
+#     - its commits pushed by this script, with uncommitted changes to tracked
+#       files saved as a local snapshot ref (refs/reap-snapshots/<branch>/<time>,
+#       restore with `git stash apply <ref>`). Uncommitted work is never
+#       committed or pushed by this script.
+#   When the merge state cannot be established (no remote trunk ref, a git
+#   error), the worktree is never treated as merged. A worktree with untracked
+#   files, or with gitignored files (.env, local settings), is HELD: those
+#   exist nowhere else. --allow-ignored lets gitignored files be discarded
+#   (build output, caches). A failed removal is reported, never forced.
 #
 # WHAT GETS REAPED (the ACTION column = exactly what --apply will do)
 #   REAP        merged to a remote trunk and clean; or a stale admin entry whose
@@ -39,6 +45,8 @@
 #   worktree-reap --skip-open-prs    # never touch live-PR worktrees (needs gh)
 #   worktree-reap --apply --yes      # no confirmation prompt
 #   worktree-reap --keep-branches    # remove worktrees, keep local branch refs
+#   worktree-reap --allow-ignored    # gitignored files do not hold a worktree
+#                                    # (or WORKTREE_REAP_ALLOW_IGNORED=1)
 #
 # `command grep` is used throughout so a shell function or alias named grep
 # cannot change the result.
@@ -46,6 +54,7 @@
 set -uo pipefail
 
 APPLY=0; ASSUME_YES=0; KEEP_BRANCHES=0; IDLE_DAYS=0; SKIP_OPEN_PRS=0
+ALLOW_IGNORED="${WORKTREE_REAP_ALLOW_IGNORED:-0}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -53,6 +62,7 @@ while [ $# -gt 0 ]; do
     --yes|-y) ASSUME_YES=1 ;;
     --keep-branches) KEEP_BRANCHES=1 ;;
     --skip-open-prs) SKIP_OPEN_PRS=1 ;;
+    --allow-ignored) ALLOW_IGNORED=1 ;;
     --idle-days) shift; IDLE_DAYS="${1:-0}" ;;
     --idle-days=*) IDLE_DAYS="${1#*=}" ;;
     -h|--help) command sed -n '2,/^set -uo/p' "$0" | command sed '$d; s/^# \{0,1\}//'; exit 0 ;;
@@ -88,8 +98,14 @@ remote_slug() {
 }
 NOW="$(date +%s)"
 
-# Plan rows: action<TAB>branch<TAB>path<TAB>reason
+# Plan rows: action<TAB>branch<TAB>path<TAB>reason<TAB>branch-delete
+# branch-delete: force = the branch's work is proven in a remote trunk;
+#                safe  = delete only if git agrees it is merged (branch -d);
+#                none / empty = keep the branch.
 PLAN="$(mktemp)"; trap 'rm -f "$PLAN"' EXIT
+
+# mtime_of FILE — modification time in epoch seconds (BSD or GNU stat).
+mtime_of() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null; }
 
 # live_pids_in DIR — pids whose current directory is DIR or below it, as
 # "pid(comm)" words; empty when none. lsof where present (macOS, most Linux),
@@ -121,7 +137,9 @@ emit() { # path  branch(may be empty)  head
   esac
 
   if [ ! -d "$path" ]; then                                  # stale admin entry
-    printf 'REAP\t%s\t%s\tdir gone from disk (prune)\n' "${branch:-(detached)}" "$path" >> "$PLAN"; return
+    # Only the admin entry is pruned. The branch may hold unmerged commits,
+    # so it is deleted only when git itself agrees it is merged.
+    printf 'REAP\t%s\t%s\tdir gone from disk (prune)\tsafe\n' "${branch:-(detached)}" "$path" >> "$PLAN"; return
   fi
 
   # A worktree that is the cwd of a running process is in use whatever its
@@ -133,7 +151,21 @@ emit() { # path  branch(may be empty)  head
     printf 'KEEP\t%s\t%s\tin use by running process(es) %s\n' "${branch:-(detached)}" "$path" "$live" >> "$PLAN"; return
   fi
 
-  local dirty; dirty="$(git -C "$path" status --porcelain 2>/dev/null)"
+  # status --porcelain hides gitignored files; --ignored lists them as "!!".
+  # Tracked changes and untracked files make the tree dirty. Ignored files are
+  # counted separately; removing the worktree destroys them too.
+  local status_all dirty untracked ignored
+  if ! status_all="$(git -C "$path" status --porcelain --ignored 2>/dev/null)"; then
+    printf 'HOLD\t%s\t%s\tgit status failed — inspect manually\n' "${branch:-(detached)}" "$path" >> "$PLAN"; return
+  fi
+  dirty="$(printf '%s\n' "$status_all" | command grep -v '^!! ' | command grep . || true)"
+  untracked="$(printf '%s\n' "$status_all" | command grep -c '^?? ' || true)"
+  ignored="$(printf '%s\n' "$status_all" | command grep -c '^!! ' || true)"
+  if [ "$ALLOW_IGNORED" != "1" ] && [ "${ignored:-0}" -gt 0 ]; then
+    local ig_list; ig_list="$(printf '%s\n' "$status_all" | command sed -n 's/^!! //p' | command head -3 | command tr '\n' ' ')"
+    printf 'HOLD\t%s\t%s\t%s gitignored path(s) exist only here (%s) — move them, or --allow-ignored\n' \
+      "${branch:-(detached)}" "$path" "$ignored" "${ig_list% }" >> "$PLAN"; return
+  fi
 
   if [ -z "$branch" ]; then                                  # detached HEAD
     local in_trunk="" _rr
@@ -141,7 +173,7 @@ emit() { # path  branch(may be empty)  head
       git -C "$MASTER_ROOT" merge-base --is-ancestor "$head" "$_rr/$TRUNK" 2>/dev/null && { in_trunk="$_rr/$TRUNK"; break; }
     done
     if [ -n "$in_trunk" ] && [ -z "$dirty" ]; then
-      printf 'REAP\t(detached %.10s)\t%s\tdetached HEAD already in %s\n' "$head" "$path" "$in_trunk" >> "$PLAN"
+      printf 'REAP\t(detached %.10s)\t%s\tdetached HEAD already in %s\tnone\n' "$head" "$path" "$in_trunk" >> "$PLAN"
     else
       printf 'KEEP\t(detached %.10s)\t%s\tdetached HEAD not in a trunk / dirty — inspect manually\n' "$head" "$path" >> "$PLAN"
     fi
@@ -153,20 +185,30 @@ emit() { # path  branch(may be empty)  head
     [ -n "$pr" ] && { printf 'KEEP\t%s\t%s\topen PR #%s\n' "$branch" "$path" "$pr" >> "$PLAN"; return; }
   fi
 
-  # Age of the branch's tip (for idle gating).
-  local last age; last="$(git -C "$path" log -1 --format=%ct "$branch" 2>/dev/null || echo "$NOW")"
+  # Age (for idle gating): the branch tip's commit time, or the newest
+  # modification time of a changed file when that is more recent. Fresh
+  # edits on an old branch are not idle.
+  local last age f m; last="$(git -C "$path" log -1 --format=%ct "$branch" 2>/dev/null || echo "$NOW")"
+  if [ -n "$dirty" ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      m="$(mtime_of "$path/$f")" || continue
+      [ -n "$m" ] && [ "$m" -gt "$last" ] && last="$m"
+    done < <(git -C "$path" diff --name-only HEAD 2>/dev/null; git -C "$path" ls-files --others --exclude-standard 2>/dev/null)
+  fi
   age=$(( (NOW - last) / 86400 ))
 
   # Merged? patch-id based (squash/rebase safe), the same technique as work
   # release. Merged into ANY remote's trunk counts as merged.
-  local unmerged=999 merged_into="" _u
+  # unmerged stays "" (UNKNOWN) when no remote has a trunk ref or every
+  # cherry fails. Unknown is never treated as merged.
+  local unmerged="" merged_into="" _u _cherry
   for _r in $REMOTES; do
     git -C "$MASTER_ROOT" show-ref --verify --quiet "refs/remotes/$_r/$TRUNK" || continue
-    _u="$(git -C "$MASTER_ROOT" cherry "$_r/$TRUNK" "$branch" 2>/dev/null | command grep -c '^+ ' || true)"
-    _u="${_u:-999}"
-    if [ "$_u" -lt "$unmerged" ]; then unmerged="$_u"; merged_into="$_r/$TRUNK"; fi
+    _cherry="$(git -C "$MASTER_ROOT" cherry "$_r/$TRUNK" "refs/heads/$branch" 2>/dev/null)" || continue
+    _u="$(printf '%s\n' "$_cherry" | command grep -c '^+ ' || true)"
+    if [ -z "$unmerged" ] || [ "$_u" -lt "$unmerged" ]; then unmerged="$_u"; merged_into="$_r/$TRUNK"; fi
   done
-  [ "$unmerged" = 999 ] && unmerged=0
 
   # git-cherry cannot see a multi-commit branch that was squash-merged: the
   # squashed commit's patch-id matches no individual commit, so every commit
@@ -174,7 +216,7 @@ emit() { # path  branch(may be empty)  head
   # MERGED PR whose head SHA equals this branch tip — everything local was in
   # exactly what merged, so the work is in main.
   local squash_pr=""
-  if [ "$unmerged" -gt 0 ] && command -v gh >/dev/null 2>&1; then
+  if [ "$unmerged" != "0" ] && command -v gh >/dev/null 2>&1; then
     local tip; tip="$(git -C "$MASTER_ROOT" rev-parse "refs/heads/$branch" 2>/dev/null)"
     if [ -n "$tip" ]; then
       for _r in $REMOTES; do
@@ -201,26 +243,30 @@ emit() { # path  branch(may be empty)  head
   local idle_ok=0
   { [ "$IDLE_DAYS" -gt 0 ] && [ "$age" -gt "$IDLE_DAYS" ]; } && idle_ok=1
 
-  if [ "$unmerged" -eq 0 ] && [ -z "$dirty" ]; then
+  if [ "$unmerged" = "0" ] && [ -z "$dirty" ]; then
     local how="fully merged to ${merged_into:-a remote trunk}"
     [ -n "$squash_pr" ] && how="squash-merged via PR #$squash_pr (tip == merged PR head)"
-    printf 'REAP\t%s\t%s\t%s (idle %dd)\n' "$branch" "$path" "$how" "$age" >> "$PLAN"
+    printf 'REAP\t%s\t%s\t%s (idle %dd)\tforce\n' "$branch" "$path" "$how" "$age" >> "$PLAN"
   elif [ -z "$dirty" ] && [ "$has_remote" -eq 1 ] && [ "$ahead" -eq 0 ]; then
-    # Unmerged but already safe on a remote. Reclaim only when idle.
+    # Unmerged (or merge state unknown) but already safe on a remote.
+    # Reclaim only when idle.
     if [ "$idle_ok" = 1 ]; then
-      printf 'PUSH+REAP\t%s\t%s\tsafe on %s, idle %dd — drop local copy\n' "$branch" "$path" "$safe_on" "$age" >> "$PLAN"
+      printf 'PUSH+REAP\t%s\t%s\tsafe on %s, idle %dd — drop local copy\tsafe\n' "$branch" "$path" "$safe_on" "$age" >> "$PLAN"
     else
       printf 'HOLD\t%s\t%s\tsafe on %s, idle %dd (reclaim with --idle-days)\n' "$branch" "$path" "$safe_on" "$age" >> "$PLAN"
     fi
+  elif [ "${untracked:-0}" -gt 0 ]; then
+    printf 'HOLD\t%s\t%s\t%s untracked file(s) — commit or remove them; this script never pushes them\n' "$branch" "$path" "$untracked" >> "$PLAN"
   else
     # Local-only state (unmerged unpushed commits and/or dirty). Reclaim only
     # when idle; when we do, push (snapshotting dirt) before removing.
     local what="local-only:"
-    [ "$unmerged" -gt 0 ] && what="$what ${unmerged} unmerged"
+    if [ -z "$unmerged" ]; then what="$what merge state unknown,"
+    elif [ "$unmerged" -gt 0 ]; then what="$what ${unmerged} unmerged"; fi
     [ "$ahead" -gt 0 ] && what="$what ${ahead} unpushed"
     [ -n "$dirty" ] && what="$what $(printf '%s\n' "$dirty" | command grep -c . ) dirty"
     if [ "$idle_ok" = 1 ]; then
-      printf 'PUSH+REAP\t%s\t%s\t%s, idle %dd — push then drop\n' "$branch" "$path" "$what" "$age" >> "$PLAN"
+      printf 'PUSH+REAP\t%s\t%s\t%s, idle %dd — push then drop\tsafe\n' "$branch" "$path" "$what" "$age" >> "$PLAN"
     else
       printf 'HOLD\t%s\t%s\t%s, idle %dd (push+reclaim with --idle-days)\n' "$branch" "$path" "$what" "$age" >> "$PLAN"
     fi
@@ -242,7 +288,7 @@ emit "$cur_path" "$cur_branch" "$cur_head"
 echo
 printf '%-10s %-46s %s\n' ACTION BRANCH REASON
 printf '%-10s %-46s %s\n' '------' '------' '------'
-command sort "$PLAN" | while IFS=$'\t' read -r act br path reason; do
+command sort "$PLAN" | while IFS=$'\t' read -r act br path reason _bd; do
   printf '%-10s %-46s %s\n' "$act" "$br" "$reason"
 done
 echo
@@ -259,26 +305,60 @@ if [ "$ASSUME_YES" != "1" ]; then
   case "$ans" in y|Y|yes|YES) ;; *) echo "aborted."; exit 0 ;; esac
 fi
 
-reap_worktree() { git -C "$MASTER_ROOT" worktree remove --force "$1" 2>/dev/null || rm -rf "$1"; }
-del_branch() { [ "$KEEP_BRANCHES" = 1 ] && return; [ -z "$1" ] && return
-  git -C "$MASTER_ROOT" branch -D "$1" >/dev/null 2>&1 || true; }
+# A failed removal is reported, never forced past: no `rm -rf` fallback (it
+# would bypass `git worktree lock` and destroy whatever made git refuse).
+reap_worktree() {
+  [ -d "$1" ] || return 0                      # admin entry only; pruned below
+  local err; err="$(git -C "$MASTER_ROOT" worktree remove --force "$1" 2>&1)" && return 0
+  echo "  FAILED — git worktree remove $1: $err" >&2
+  return 1
+}
+del_branch() { # branch  mode(force|safe|none)
+  [ "$KEEP_BRANCHES" = 1 ] && return 0; [ -z "$1" ] && return 0
+  case "$2" in
+    force) git -C "$MASTER_ROOT" branch -D "$1" >/dev/null 2>&1 || true ;;
+    safe)  git -C "$MASTER_ROOT" branch -d "$1" >/dev/null 2>&1 \
+             || echo "            kept branch $1 (git does not see it merged)" ;;
+  esac
+}
 
-while IFS=$'\t' read -r act br path reason; do
+# snapshot_dirty PATH BRANCH — save uncommitted changes to tracked files as a
+# local ref, without committing or pushing them (no hook bypassed, nothing
+# published). Prints the ref. Fails if untracked files remain, since a stash
+# does not hold them.
+snapshot_dirty() {
+  local path="$1" br="$2" sha ref
+  [ -z "$(git -C "$path" ls-files --others --exclude-standard 2>/dev/null)" ] || return 1
+  sha="$(git -C "$path" stash create "worktree-reap snapshot of $br" 2>/dev/null)" || return 1
+  [ -n "$sha" ] || return 1
+  ref="refs/reap-snapshots/$br/$(date +%Y%m%dT%H%M%S)"
+  git -C "$MASTER_ROOT" update-ref "$ref" "$sha" || return 1
+  printf '%s' "$ref"
+}
+
+while IFS=$'\t' read -r act br path reason bd; do
   case "$act" in
     KEEP|HOLD) ;;
     REAP)
-      reap_worktree "$path" && echo "REAPED      $br"
-      case "$br" in "(detached"*) ;; *) del_branch "$br" ;; esac ;;
+      if reap_worktree "$path"; then
+        echo "REAPED      $br"
+        case "$br" in "(detached"*) ;; *) del_branch "$br" "${bd:-none}" ;; esac
+      fi ;;
     PUSH+REAP)
-      echo "PRESERVE    $br — pushing to $PUSH_REMOTE before removal"
+      snap=""
       if [ -n "$(git -C "$path" status --porcelain 2>/dev/null)" ]; then
-        git -C "$path" add -A
-        git -C "$path" commit -s --no-verify \
-          -m "wip(${br#track/}): snapshot uncommitted work before worktree reap" >/dev/null 2>&1 || true
+        if ! snap="$(snapshot_dirty "$path" "$br")"; then
+          echo "  SKIP — could not snapshot uncommitted changes in $br; worktree left in place (no data dropped)"
+          continue
+        fi
       fi
-      if git -C "$path" push -u "$PUSH_REMOTE" "HEAD:$br" >/dev/null 2>&1; then
-        reap_worktree "$path" && echo "REAPED      $br (preserved at $PUSH_REMOTE/$br)"
-        del_branch "$br"
+      echo "PRESERVE    $br — pushing commits to $PUSH_REMOTE before removal"
+      if git -C "$path" push -u "$PUSH_REMOTE" "HEAD:refs/heads/$br" >/dev/null 2>&1; then
+        if reap_worktree "$path"; then
+          echo "REAPED      $br (commits at $PUSH_REMOTE/$br)"
+          [ -n "$snap" ] && echo "            uncommitted changes saved locally at $snap (git stash apply $snap)"
+          del_branch "$br" "${bd:-safe}"
+        fi
       else
         echo "  SKIP — push failed for $br; worktree left in place (no data dropped)"
       fi ;;
