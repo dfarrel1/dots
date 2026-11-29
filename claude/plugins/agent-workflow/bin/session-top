@@ -67,7 +67,7 @@ def tail_info(path):
         return hit[1]
     with open(path, "rb") as f:
         f.seek(0, 2)
-        f.seek(max(0, f.tell() - 300_000))
+        f.seek(max(0, f.tell() - 2_000_000))
         lines = f.read().decode("utf-8", "replace").splitlines()[1:]
     prompt = said = ""
     spoke = 0.0  # time of the last real exchange: an operator prompt or a visible reply
@@ -134,8 +134,8 @@ def snapshot():
             state = "limit"
         spoke = info.get("spoke") or active
         cpu, rss = stats.get(str(pid), (0.0, 0))
-        rows.append({"sessionId": sid, "machine": me, "session": label, "state": state, "pid": pid,
-                     "active": active, "spoke": spoke, "named": bool(names.get(sid) or d.get("nameSource") == "user"), "cpu": cpu, "rss": rss, "cwd": d.get("cwd", ""), **info})
+        rows.append({**info, "sessionId": sid, "machine": me, "session": label, "state": state, "pid": pid,
+                     "active": active, "spoke": spoke, "named": bool(names.get(sid) or d.get("nameSource") == "user"), "cpu": cpu, "rss": rss, "cwd": d.get("cwd", "")})
     return rows
 
 
