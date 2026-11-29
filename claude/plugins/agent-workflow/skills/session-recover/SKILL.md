@@ -69,6 +69,13 @@ in the background, which puts the recorded name back within 5 seconds whenever s
 - Name a session opened some other way: `session-recover name <session-id> "<tab name>"`.
 - One pass by hand: `session-recover keep-names --once`.
 
+## Overwatch
+
+The keeper also keeps one **◉ OVERWATCH** tab open (the needs-you queue and cross-session work maps from the
+lens mod). It reopens it within seconds if it is closed by accident. `session-recover overwatch close` (or
+`/lens overwatch close` in that tab) closes it on purpose; `session-recover overwatch open` brings it back.
+The keeper runs as a launch agent, so it and Overwatch come back after a restart.
+
 ## Rules the tool already enforces
 
 - **Clean environment.** Every tab unsets `CLAUDE*`, `VSCODE*` and `TERM_PROGRAM*` first.

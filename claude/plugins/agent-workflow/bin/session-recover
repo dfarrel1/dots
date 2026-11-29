@@ -18,7 +18,11 @@
       Live sessions (pid, session id, name, cwd).
 
   session-recover name <session-id> "<tab name>"     record a tab name (and apply it now)
-  session-recover keep-names [--once] [--every 5]
+  session-recover overwatch [status|open|close]
+      Overwatch is one tab that holds the needs-you queue and the cross-session work maps. The keeper
+      reopens it whenever it is not running, unless it was closed with `overwatch close`.
+
+  session-recover keep-names [--once] [--every 5] [--no-overwatch]
       Keep iTerm2 tab names: its built-in Claude trigger retitles tabs "Chat". `open` records
       each tab's name and starts this loop in the background.
 
@@ -322,6 +326,8 @@ def cmd_keep_names(a):
     while True:  # iTerm2's Claude trigger retitles tabs "Chat"; put the recorded names back
         try:
             keep_names_once()
+            if not a.no_overwatch:
+                overwatch_open()  # reopen Overwatch unless it was closed on purpose
         except Exception:
             pass
         time.sleep(a.every)
@@ -331,6 +337,62 @@ def cmd_name(a):
     remember_name(a.session, a.name)
     print(f"{a.session[:8]} -> {a.name}; {keep_names_once()} tab(s) renamed")
     start_keeper()
+
+
+# ── overwatch: one session that watches every other session's asks and maps ──
+OVERWATCH_DIR = os.path.expanduser("~/src")  # neutral place to live; overridable with SESSION_RECOVER_OVERWATCH_DIR
+OVERWATCH_CLOSED = os.path.join(STATE, "overwatch.closed")
+OVERWATCH_NAME = "◉ OVERWATCH"
+
+
+def overwatch_running():
+    ps = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout
+    return re.search(r"^claude .*--name overwatch(\s|$)", ps, re.M) is not None
+
+
+def overwatch_open(force=False):
+    if force and os.path.exists(OVERWATCH_CLOSED):
+        os.remove(OVERWATCH_CLOSED)
+    if os.path.exists(OVERWATCH_CLOSED) or overwatch_running():
+        return False
+    if not os.path.isdir("/Applications/iTerm.app"):
+        return False
+    d = os.environ.get("SESSION_RECOVER_OVERWATCH_DIR", OVERWATCH_DIR)
+    os.makedirs(STATE, exist_ok=True)
+    script = os.path.join(STATE, "overwatch.sh")
+    with open(script, "w") as f:
+        f.write("#!/bin/bash -l\n"
+                "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
+                "export GOAT_COLDSTART=off AGENT_COLDSTART=off\n"
+                f"cd {shlex.quote(d)} || cd ~\n"
+                "claude --dangerously-skip-permissions --name overwatch '/lens overwatch'\n"
+                "exec bash -l\n")
+    os.chmod(script, 0o755)
+    remember_name("overwatch", OVERWATCH_NAME)
+    osa = ['tell application "iTerm2"',
+           'if (count of windows) is 0 then',
+           f'create window with profile "claude-session" command {osa_str("/bin/bash -l " + script)}',
+           'set s to current session of current window',
+           'else',
+           f'tell current window to set t to (create tab with profile "claude-session" command {osa_str("/bin/bash -l " + script)})',
+           'set s to current session of t',
+           'end if',
+           f'tell s to set name to {osa_str(OVERWATCH_NAME)}',
+           'end tell']
+    subprocess.run(["osascript", "-e", "\n".join(osa)], capture_output=True)
+    return True
+
+
+def cmd_overwatch(a):
+    if a.action == "close":
+        os.makedirs(STATE, exist_ok=True)
+        open(OVERWATCH_CLOSED, "w").write(time.strftime("%Y-%m-%dT%H:%M:%S"))
+        print("Overwatch closed on purpose; it will not reopen until `session-recover overwatch open`.")
+    elif a.action == "open":
+        print("opened" if overwatch_open(force=True) else ("already running" if overwatch_running() else "could not open"))
+    else:
+        state = "closed on purpose" if os.path.exists(OVERWATCH_CLOSED) else ("running" if overwatch_running() else "not running (the keeper reopens it)")
+        print(f"Overwatch: {state}")
 
 
 def cmd_live(a):
@@ -351,11 +413,14 @@ def main():
     k = sub.add_parser("keep-names")
     k.add_argument("--every", type=float, default=5)
     k.add_argument("--once", action="store_true")
+    k.add_argument("--no-overwatch", action="store_true")
+    ow = sub.add_parser("overwatch")
+    ow.add_argument("action", nargs="?", default="status", choices=["status", "open", "close"])
     nm = sub.add_parser("name")
     nm.add_argument("session")
     nm.add_argument("name")
     a = ap.parse_args()
-    {"scan": cmd_scan, "open": cmd_open, "live": cmd_live, "keep-names": cmd_keep_names, "name": cmd_name}[a.cmd](a)
+    {"scan": cmd_scan, "open": cmd_open, "live": cmd_live, "keep-names": cmd_keep_names, "name": cmd_name, "overwatch": cmd_overwatch}[a.cmd](a)
 
 
 if __name__ == "__main__":

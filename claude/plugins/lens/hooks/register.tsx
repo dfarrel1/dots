@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Ask, AskView, Card, DecisionOption, DecisionTag, Evidence, FileRef, FileView, KeyRange, Mode, Snippet, Spent } from '../types'
+import type { Ask, AskView, Card, DecisionOption, DecisionTag, Evidence, FileRef, FileView, KeyRange, MapItem, Mode, SessionMap, Snippet, Spent, WorkMap } from '../types'
 
 // lens: makes a Claude Code session watchable.
 //   guide — narrated cards written by a small model from the session's own reasoning and tool
@@ -20,6 +20,7 @@ const keyAtom = atom({ plugin: 'lens', key: 'keyParts' } as const, {} as Record<
 const textAtom = atom({ plugin: 'lens', key: 'fileText' } as const, {} as Record<string, string>, { shape: 'text-1' })
 const FILES_PANE = 'lens-files'
 const ASKS_PANE = 'lens-asks'
+const promptsAtom = atom({ plugin: 'lens', key: 'prompts' } as const, { first: '', latest: '' }, { shape: 'prompts-1' })
 const pulseAtom = atom({ plugin: 'lens', key: 'pulse' } as const, [] as number[], { shape: 'pulse-1' })
 const SPARK = '▁▂▃▄▅▆▇█'
 const spark = (xs: number[]) => {
@@ -144,10 +145,11 @@ Return ONLY JSON, no prose, with these keys:
     "title": the choice as a short question (max 90 chars),
     "why": one sentence on what hinges on it,
     "options": 2-4 of {"name": max 8 words, "consequence": one sentence on what choosing it leads to, "tags": any of ["shortcut" (faster now, not the best end state), "durable" (best lasting outcome, costs more time or effort), "risk-live" (risk to a live or production environment), "risk-deps" (risk to interdependent components or services)], "tradeoffs": 0-2 short free-text trade-offs that the tags do not capture (e.g. "faster reads vs a second system to run"), "recommended": true for exactly one},
-    "asks_operator": true if the agent is waiting on, or has asked, the operator to make this choice; else false,
+    "asks_operator": true ONLY if an AGENT SAID event explicitly asks the operator to choose; else false,
     "if_silent": what happens if the operator says nothing (max 20 words)}}
 Never invent code or output that is not in the events. Prefer the deciding lines over boilerplate.
-Be terse: no restating the obvious, no hedging words, no meta commentary about the agent.`
+Be terse: no restating the obvious, no hedging words, no meta commentary about the agent.
+A "decision" must be a choice the agent itself states it is making or explicitly asks about in its REASONING or AGENT SAID events. Never infer a problem or a choice the agent did not state; when unsure, "decision" is null.`
 
 const INTENT_SYSTEM = (persona: string) => `You check a coding agent's work against the operator's intent for a person watching.
 Reader: ${persona}
@@ -241,8 +243,16 @@ async function narrate($: any) {
       const decId = `x${++seq}`
       sources.set(decId, eventsDigest(batch))
       let askId: string | undefined
-      if (dz.asks_operator && cls !== 'default') askId = await postAsk($, { cls, title: clip(dz.title, 120), why: clip(String(dz.why ?? ''), 220), options: opts, ifSilent: clip(String(dz.if_silent ?? ''), 160) })
+      const agentAsked = batch.some(ev => ev.kind === 'say' && /\?|your call|do you want|which (one|option)|should i |shall i |let me know|confirm/i.test(ev.text))
+      if (dz.asks_operator && agentAsked && cls !== 'default') askId = await postAsk($, { cls, title: clip(dz.title, 120), why: clip(String(dz.why ?? ''), 220), options: opts, ifSilent: clip(String(dz.if_silent ?? ''), 160) })
       await addCard($, { id: decId, kind: 'decision', at: Date.now(), cls, title: clip(dz.title, 120), why: clip(String(dz.why ?? ''), 220), options: opts, ifSilent: clip(String(dz.if_silent ?? ''), 160), askId })
+    }
+    cardsSinceMap += 1
+    const m = await updateMap($)
+    if (m) await addCard($, { id: `m${++seq}`, kind: 'map', at: Date.now(), map: m })
+    if (((await $.store.get('notifier')) as string | undefined) === me.sessionId) {
+      if (Date.now() - lastFleet >= 30 * 60_000) { lastFleet = Date.now(); await fleetCard($, false) }
+      if (Date.now() - lastInactive >= 60 * 60_000) { lastInactive = Date.now(); await fleetCard($, true) }
     }
     beatsSinceIntent += 1
     if (beatsSinceIntent >= INTENT_EVERY_BEATS) {
@@ -403,7 +413,7 @@ async function refreshAsks($: any) {
     if (a.sessionId === me.sessionId && a.status === 'answered' && !a.delivered) {
       a.delivered = true
       await saveAsk($, a)
-      await $.prompt.submit({ text: `Operator decision from the needs-you queue: "${a.title}" → ${a.answer}. Proceed on that basis.`, wait: false })
+      await $.prompt.submit({ text: `Operator decision from the needs-you queue: "${a.title}" → ${a.answer}. Proceed on that basis.`, asUser: true })
     }
   }
 }
@@ -435,6 +445,60 @@ async function decisionDoc($: any, card: any): Promise<string> {
   await update($, cards, l => l.map(c => (c.id === card.id && c.kind === 'decision' ? { ...c, doc: path } : c)))
   return `Opened ${path}`
 }
+
+// ── work maps: this session's lines of effort, and every session's, as ASCII ──
+const MAP_EVERY_MS = 10 * 60_000
+const MAP_EVERY_CARDS = 8
+let lastMapAt = 0
+let cardsSinceMap = 0
+let lastMap: WorkMap | null = null
+let lastActive = Date.now()
+const MAP_SYSTEM = `You keep a work map of one coding-agent session for the person watching it.
+From the operator's prompts, the previous map and recent events, return ONLY JSON:
+{"mainline": [{"name": max 6 words, "state": "done"|"active"|"todo"|"blocked"}],   // the operator's main goal broken into its steps, in order
+ "offshoots": [...same shape],   // related work that cropped up while doing the mainline
+ "sidequests": [...same shape],  // parallel, unrelated tasks the operator added
+ "eta": "e.g. ~40 min" or "unknown", "eta_basis": max 15 words, say what the estimate rests on}
+Keep names and order stable from the previous map; change only states and add items. At most 8 mainline, 5 offshoots, 5 sidequests.`
+const mapsDir = () => asksDir.replace(/\/asks$/, '/maps')
+async function updateMap($: any, force = false): Promise<WorkMap | null> {
+  if (!force && Date.now() - lastMapAt < MAP_EVERY_MS && cardsSinceMap < MAP_EVERY_CARDS) return null
+  if (!asksDir) await initQueue($)
+  lastMapAt = Date.now(); cardsSinceMap = 0
+  const res = await $.model.complete({ model: NARRATOR_MODEL, system: MAP_SYSTEM, prompt: `First request: ${clip(firstPrompt, 1500)}\nLatest request: ${clip(latestPrompt, 1500)}\nPrevious map: ${lastMap ? JSON.stringify(lastMap) : '(none)'}\n\nRecent events:\n${eventsDigest(pending.slice(-30))}`, maxTokens: 700, timeoutMs: 30_000 })
+  tally(res)
+  const j = res.isAnswered ? parseJson(res.text) : null
+  if (!j || !Array.isArray(j.mainline)) return null
+  const items = (xs: any): MapItem[] => (Array.isArray(xs) ? xs : []).slice(0, 8).map((x: any) => ({ name: clip(String(x?.name ?? ''), 48), state: ['done', 'active', 'todo', 'blocked'].includes(x?.state) ? x.state : 'todo' }))
+  const map: WorkMap = { mainline: items(j.mainline), offshoots: items(j.offshoots).slice(0, 5), sidequests: items(j.sidequests).slice(0, 5), eta: clip(String(j.eta ?? 'unknown'), 30), etaBasis: clip(String(j.eta_basis ?? ''), 120) }
+  lastMap = map
+  await sh($, ['mkdir', '-p', mapsDir()])
+  const sm: SessionMap = { ...map, sessionId: me.sessionId, session: me.session, machine: me.machine, updatedAt: Date.now(), lastActive }
+  await $.fs.write(`${mapsDir()}/${me.sessionId}.json`, JSON.stringify(sm, null, 1))
+  return map
+}
+async function loadMaps($: any): Promise<SessionMap[]> {
+  if (!asksDir) await initQueue($)
+  const r = await sh($, ['sh', '-c', `cat "${mapsDir()}"/*.json 2>/dev/null | tr '\\n' ' ' | sed 's/} {/}\\n{/g'`])
+  const out: SessionMap[] = []
+  for (const line of r.stdout.split('\n')) { try { const m = JSON.parse(line); if (m && m.sessionId) out.push(m) } catch {} }
+  return out
+}
+const ACTIVE_MS = 30 * 60_000
+const unfinished = (m: WorkMap) => [...m.mainline, ...m.offshoots, ...m.sidequests].some(i => i.state !== 'done')
+async function fleetCard($: any, inactive: boolean) {
+  const maps = (await loadMaps($)).filter(m => (inactive ? Date.now() - m.lastActive >= ACTIVE_MS && unfinished(m) : Date.now() - m.lastActive < ACTIVE_MS))
+  await addCard($, { id: `f${++seq}`, kind: 'fleet', at: Date.now(), sessions: maps.sort((a, b) => a.session.localeCompare(b.session)), inactive })
+}
+let lastFleet = Date.now(), lastInactive = Date.now()
+const bar = (items: MapItem[], width = 20) => {
+  if (!items.length) return ''
+  const done = items.filter(i => i.state === 'done').length
+  const act = items.filter(i => i.state === 'active').length
+  const d = Math.round((done / items.length) * width), a = Math.min(width - d, Math.max(act ? 1 : 0, Math.round((act / items.length) * width)))
+  return '█'.repeat(d) + '▓'.repeat(a) + '░'.repeat(width - d - a)
+}
+const MARK: Record<string, string> = { done: '✓', active: '●', todo: '○', blocked: '✗' }
 
 const LANG: Record<string, string> = { ts: 'ts', tsx: 'tsx', js: 'js', py: 'python', rs: 'rust', go: 'go', sh: 'bash', yml: 'yaml', yaml: 'yaml', json: 'json', md: 'markdown', sql: 'sql', toml: 'toml', html: 'html', css: 'css', tf: 'hcl' }
 const langOf = (path: string) => LANG[(path.split('.').pop() || '').toLowerCase()] || ''
@@ -523,6 +587,15 @@ const EXAMPLE: Card[] = [
     ],
     ifSilent: 'Pins exactly. Say so to choose otherwise.',
   },
+  {
+    id: 'exm1', kind: 'map', at: 0,
+    map: {
+      mainline: [{ name: 'reproduce the 401 on refresh', state: 'done' }, { name: 'write the failing test', state: 'done' }, { name: 'fix token refresh', state: 'active' }, { name: 'run the full suite', state: 'todo' }, { name: 'open the pull request', state: 'todo' }],
+      offshoots: [{ name: 'flaky clock in auth tests', state: 'done' }],
+      sidequests: [{ name: 'update the README badge', state: 'todo' }],
+      eta: '~35 min', etaBasis: 'three steps left; the suite takes ~12 min',
+    },
+  },
   { id: 'ex3', kind: 'step', at: 0, ok: true, tool: 'Bash', label: 'npm run build', ms: 165_000, detail: '' },
   { id: 'ex4', kind: 'step', at: 0, ok: false, tool: 'Bash', label: 'npm test -- auth', ms: 18_000, detail: '3 failing: token refresh returns 401 after expiry' },
   {
@@ -534,7 +607,7 @@ const EXAMPLE: Card[] = [
 ]
 
 async function showExample($: any, mode: Mode) {
-  const intro: Card = { id: `n${++seq}`, kind: 'note', at: Date.now(), text: `lens ${mode} mode is on. Example of what you will see:` }
+  const intro: Card = { id: `n${++seq}`, kind: 'note', at: Date.now(), text: `lens ${mode} mode is on. NOTIONAL examples of what you will see (not from this session):` }
   const show = EXAMPLE.filter(c =>
     mode === 'watch' ? c.kind === 'step' : mode === 'guide' ? c.kind !== 'step' : true,
   ).map(c => ({ ...c, id: `${c.id}-${++seq}`, at: Date.now() }))
@@ -548,6 +621,9 @@ export const register: Register = on => {
       name: 'lens',
       description: 'Watch this session: /lens guide | watch | both | off | files | example | persona <who is watching>',
     })
+    const pr = await read($, promptsAtom)
+    if (pr.first && !firstPrompt) firstPrompt = pr.first
+    if (pr.latest && !latestPrompt) latestPrompt = pr.latest
     const saved = (await $.store.get('mode')) as Mode | undefined
     if (saved) await update($, modeAtom, () => saved)
     // Background worker: narration and the running-step timer outlive any one dispatch.
@@ -557,6 +633,13 @@ export const register: Register = on => {
     void initQueue($)
     $.clock.every(5000, () => {
       void refreshAsks($)
+    })
+    $.clock.every(60_000, () => {
+      void (async () => {
+        if (((await $.store.get('notifier')) as string | undefined) !== me.sessionId) return
+        if (Date.now() - lastFleet >= 30 * 60_000) { lastFleet = Date.now(); await fleetCard($, false) }
+        if (Date.now() - lastInactive >= 60 * 60_000) { lastInactive = Date.now(); await fleetCard($, true) }
+      })()
     })
     $.clock.every(1000, () => {
       void (async () => {
@@ -575,6 +658,7 @@ export const register: Register = on => {
     if (text && !text.startsWith('/') && !text.startsWith('Operator decision from the needs-you queue')) {
       if (!firstPrompt) firstPrompt = text
       latestPrompt = text
+      await update($, promptsAtom, p => ({ first: p.first || text, latest: text }))
       // the operator spoke in this session: its open asks are answered here
       if (asksDir) for (const a of (await loadAsks($)).filter(x => x.sessionId === me.sessionId && x.status === 'open')) await saveAsk($, { ...a, status: 'answered', answer: 'answered in the session', answeredAt: Date.now(), delivered: true })
     }
@@ -601,6 +685,31 @@ export const register: Register = on => {
       if (!['guide', 'watch', 'both', 'off'].includes(d)) return { text: `New sessions start in: ${((await $.store.get('mode')) as string) || 'guide'}. Set with /lens default guide|watch|both|off` }
       await $.store.set('mode', d)
       return { text: `new sessions start in ${d} mode (this session unchanged; /lens ${d} switches it).` }
+    }
+    if (verb === 'overwatch') {
+      if (!asksDir) await initQueue($)
+      if (rest[0] === 'close') {
+        const r = await sh($, ['sh', '-c', 'command -v session-recover >/dev/null && session-recover overwatch close || ~/.claude/session-recover/session-recover overwatch close'])
+        await $.store.delete('notifier')
+        void $.prompt.submit({ text: '/exit' })
+        return { text: `${r.stdout.trim() || 'Overwatch closed on purpose.'} This session now exits.` }
+      }
+      await $.store.set('notifier', me.sessionId)
+      await $.store.set('overwatch', me.sessionId)
+      await refreshAsks($)
+      await update($, askViewAtom, () => ({ selected: null }))
+      await $.ui.open({ id: ASKS_PANE, title: '◉ overwatch · needs you across sessions', focus: true })
+      lastFleet = 0
+      await fleetCard($, false)
+      return { text: 'Overwatch is on: this tab holds the needs-you queue, raises a notification per new ask, shows every active session\'s map every 30 min and inactive unfinished work every hour. Close it only with /lens overwatch close; closing the tab makes it come back.' }
+    }
+    if (verb === 'map') {
+      if (rest[0] === 'all') { await fleetCard($, false); return { text: 'Map of active sessions shown above.' } }
+      if (rest[0] === 'inactive') { await fleetCard($, true); return { text: 'Inactive sessions with unfinished work shown above.' } }
+      const m = await updateMap($, true)
+      if (!m) return { text: 'Could not build a map yet (no prompts or events).' }
+      await addCard($, { id: `m${++seq}`, kind: 'map', at: Date.now(), map: m })
+      return { text: 'Work map shown above.' }
     }
     if (verb === 'asks') {
       if (!asksDir) await initQueue($)
@@ -651,6 +760,8 @@ export const register: Register = on => {
         '/lens files   browse every file this session read or changed, key parts or full\n' +
         '/lens example   show sample output     /lens persona <who is watching>   tune the narration\n' +
         '/lens more [n]   expand the latest card (or the nth latest): mechanism, how to check it, a diagram\n' +
+        '/lens map [all|inactive]   this session\'s lines of effort, every active session, or inactive unfinished ones\n' +
+        '/lens overwatch [close]   make this tab Overwatch (queue + cross-session maps); close it on purpose\n' +
         '/lens asks   the needs-you queue: open decisions from every session, answer in one place\n' +
         '/lens doc [n]   a one-page HTML explainer of the latest (or nth) decision, opened in the browser\n' +
         '/lens cost   the narrator\'s token use in this session',
@@ -681,6 +792,7 @@ export const register: Register = on => {
     const label = labelFor(tool, e as any)
     const start = Date.now()
     running.set(id, { tool, label, start })
+    lastActive = start
     let ran: any
     try {
       ran = await next(e)
@@ -889,6 +1001,7 @@ export const register: Register = on => {
           <Text>
             <Text backgroundColor={head.bg} color={head.fg} bold>{head.label}</Text>
             <Text dimColor>  {head.sub}</Text>
+            {card.id.startsWith('ex') ? <Text color="yellow" bold>  NOTIONAL · example</Text> : null}
           </Text>
           <Text bold>{card.title}</Text>
           {card.why ? <Text dimColor>{card.why}</Text> : null}
@@ -918,6 +1031,51 @@ export const register: Register = on => {
       )
     }
 
+    if (card.kind === 'map') {
+      const m = card.map
+      const row = (label: string, items: MapItem[], color: string) =>
+        items.length ? (
+          <Box flexDirection="column">
+            <Text><Text color={color} bold>{label.padEnd(11)}</Text><Text color={color}>{bar(items)}</Text><Text dimColor> {items.filter(i => i.state === 'done').length}/{items.length}</Text></Text>
+            <Text dimColor>{'           '}{items.map(i => `${MARK[i.state]} ${i.name}`).join('   ')}</Text>
+          </Box>
+        ) : null
+      return (
+        <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
+          <Text><Text bold>⌖ WORK MAP</Text><Text dimColor>  {hhmmss(card.at)} · this session</Text>{card.id.startsWith('ex') ? <Text color="yellow"> · NOTIONAL example</Text> : null}</Text>
+          {row('mainline', m.mainline, 'blue')}
+          {m.offshoots.length ? <Text dimColor>  ├─ offshoots (related, cropped up)</Text> : null}
+          {row('  offshoots', m.offshoots, 'cyan')}
+          {m.sidequests.length ? <Text dimColor>  └─ sidequests (parallel, unrelated)</Text> : null}
+          {row('  sidequests', m.sidequests, 'magenta')}
+          <Text><Text bold>ETA </Text><Text>{m.eta}</Text><Text dimColor>  ({m.etaBasis})</Text></Text>
+        </Box>
+      )
+    }
+
+    if (card.kind === 'fleet') {
+      return (
+        <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
+          <Text bold>{card.inactive ? '⌖ INACTIVE, UNFINISHED' : '⌖ ALL ACTIVE SESSIONS'}<Text dimColor>  {hhmmss(card.at)} · {card.sessions.length} sessions</Text></Text>
+          {card.sessions.length === 0 ? <Text dimColor>{card.inactive ? 'No inactive session has unfinished work.' : 'No session has published a map yet.'}</Text> : null}
+          {card.sessions.map((m, i) => {
+            const all = [...m.mainline, ...m.offshoots, ...m.sidequests]
+            const now = m.mainline.find(x => x.state === 'active') ?? m.mainline.find(x => x.state === 'todo')
+            return (
+              <Text key={`s${i}`}>
+                <Text bold>{clip(m.session, 34).padEnd(36)}</Text>
+                <Text color="blue">{bar(m.mainline, 14)}</Text>
+                <Text dimColor> {m.mainline.filter(x => x.state === 'done').length}/{m.mainline.length}</Text>
+                <Text dimColor>  +{m.offshoots.length} off · {m.sidequests.length} side · </Text>
+                <Text>{card.inactive ? `idle ${dur(Date.now() - m.lastActive)}` : `ETA ${m.eta}`}</Text>
+                <Text dimColor>  {now ? `${MARK[now.state]} ${now.name}` : all.length ? '✓ done' : ''}</Text>
+              </Text>
+            )
+          })}
+        </Box>
+      )
+    }
+
     if (card.kind === 'diff') {
       return (
         <Box flexDirection="column">
@@ -935,7 +1093,7 @@ export const register: Register = on => {
     if (card.kind === 'intent') {
       return (
         <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1}>
-          <Text color="cyan" bold>◎ Intent check</Text>
+          <Text color="cyan" bold>◎ Intent check{card.id.startsWith('ex') ? '   NOTIONAL · example' : ''}</Text>
           <Text><Text bold>Goal: </Text>{card.intent}</Text>
           <Text><Text bold>How the work serves it: </Text>{card.realization}</Text>
           <Text><Text bold>Unverified or missing: </Text>{card.gaps}</Text>
@@ -961,6 +1119,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         <Box flexDirection="column" borderStyle="round" borderColor="blue" paddingX={1}>
+          {card.id.startsWith('ex') ? <Text color="yellow" bold>NOTIONAL · example, not from this session</Text> : null}
           <Text bold color="blue">▸ {card.headline}</Text>
           {card.insight ? <Text>{card.insight}</Text> : null}
           {badge ? (
