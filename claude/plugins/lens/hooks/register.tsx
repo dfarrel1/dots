@@ -167,6 +167,7 @@ Return ONLY JSON, no prose, with these keys:
        Tags are OPTIONAL; most options get none. Use "risk-live" ONLY when the option acts on a running or production system (a deploy, a live host or device, production data) — never for git commits, branches or pull requests. Use "risk-deps" ONLY when you can name a specific running component that would break. If you cannot name the mechanism, leave the tag out,
      "tradeoffs": 0-2 short free-text trade-offs that the tags do not capture (e.g. "faster reads vs a second system to run"), "recommended": true for exactly one},
     "asks_operator": true ONLY if an AGENT SAID event explicitly asks the operator to choose; else false,
+    A decision card exists ONLY for a choice the agent itself put to the operator or stated it is weighing. Never make a card for something the agent already did or finished, and never offer "keep what was done" as an option. Use the agent's own question as the title, in plain words, and only the options the agent named; do not invent wording, options or recommendations the agent did not state.
     "if_silent": what happens if the operator says nothing (max 20 words)}}
 Never invent code or output that is not in the events. Prefer the deciding lines over boilerplate.
 Be terse: no restating the obvious, no hedging words, no meta commentary about the agent.
