@@ -11,7 +11,7 @@ export type Card =
   | { id: string; kind: 'diff'; at: number; path: string; diff: string; added: number; removed: number }
 export type Spent = { calls: number; input: number; output: number }
 export type DecisionTag = 'shortcut' | 'durable' | 'risk-live' | 'risk-deps'
-export type DecisionOption = { name: string; consequence: string; tags: DecisionTag[]; tagWhy?: Partial<Record<DecisionTag, string>>; tradeoffs?: string[]; recommended: boolean }
+export type DecisionOption = { name: string; consequence: string; tags: DecisionTag[]; tagWhy?: Partial<Record<DecisionTag, string>>; tagFix?: Partial<Record<DecisionTag, string>>; tradeoffs?: string[]; recommended: boolean }
 export type Ask = {
   id: string; sessionId: string; session: string; machine: string; at: number
   cls: 'design' | 'accountability'; title: string; why: string; options: DecisionOption[]; ifSilent: string
