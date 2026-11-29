@@ -92,7 +92,9 @@ reason naming the mechanism and, for risks, the obvious mitigation. Tags are opt
 a risk tag needs a named mechanism (git operations are never a live-environment risk) or it is dropped, free-text trade-offs,
 and what happens if nobody answers. Your-call and design decisions a session waits on go into one queue
 (`~/.claude/lens/asks`, mirrored to the agent bus where one exists). `/lens asks` opens it from any tab: pick an
-option and the answer reaches the waiting session as its next prompt. The tab that last opened the queue raises a
+option and the answer reaches the waiting session as its next prompt. `/needs` (or `/lens ask`) shows the oldest open
+ask as the newest card in the current session, so it is the last thing on screen; `/needs 2` shows the next one. The
+status line says `★ 1 needs you · /needs shows it` whenever something is waiting. The tab that last opened the queue raises a
 macOS notification for each new ask. `/lens doc` writes a one-page HTML explainer of a decision and opens it.
 
 ## Code
