@@ -18,6 +18,11 @@
       Live sessions (pid, session id, name, cwd).
 
   session-recover name <session-id> "<tab name>"     record a tab name (and apply it now)
+  session-recover publish [--loop] [--every 300]
+      Report this computer's live sessions (name, folder, last prompt, last reply, idle time) on the lens bus
+      named in ~/.claude/lens/config.json, only when they changed. The Mac keeper runs it every 5 minutes; on
+      Linux run `publish --loop` as a user service.
+
   session-recover overwatch [status|open|close]
       Overwatch is one tab that holds the needs-you queue and the cross-session work maps. The keeper
       reopens it whenever it is not running, unless it was closed with `overwatch close`.
@@ -331,6 +336,9 @@ def cmd_keep_names(a):
             keep_names_once()
             if not a.no_overwatch:
                 overwatch_open()  # reopen Overwatch unless it was closed on purpose
+            if time.time() - _last_publish[0] >= 300:
+                _last_publish[0] = time.time()
+                publish_once()
         except Exception:
             pass
         time.sleep(a.every)
@@ -354,6 +362,7 @@ def overwatch_running():
 
 
 _last_attempt = [0.0]
+_last_publish = [0.0]
 
 
 def _overwatch_tab():
@@ -421,6 +430,107 @@ def cmd_overwatch(a):
         print(f"Overwatch: {state}")
 
 
+# ── publish: report this computer's live sessions on the lens bus so any Overwatch sees them ──
+LENS_CONFIG = os.path.join(HOME, ".claude", "lens", "config.json")
+PUBLISHED = os.path.join(STATE, "published.json")
+
+
+def lens_bus():
+    try:
+        return json.load(open(LENS_CONFIG)).get("bus")
+    except Exception:
+        return None
+
+
+def machine_name():
+    try:
+        for line in open(os.path.join(HOME, ".config", "agent-bus", "config.yaml")):
+            if line.startswith("machine:"):
+                return line.split(":", 1)[1].strip()
+    except Exception:
+        pass
+    return os.uname().nodename.split(".")[0]
+
+
+def publish_once(verbose=False):
+    bus = lens_bus()
+    if not bus:
+        return 0
+    names, reg = load_names(), {}
+    for f in glob.glob(os.path.join(SESSIONS, "*.json")):
+        try:
+            d = json.load(open(f))
+        except Exception:
+            continue
+        if d.get("sessionId") and pid_alive(d.get("pid")):
+            reg[d["sessionId"]] = d
+    try:
+        sent = json.load(open(PUBLISHED))
+    except Exception:
+        sent = {}
+    n = 0
+    for sid, d in reg.items():
+        paths = glob.glob(os.path.join(PROJECTS, "*", sid + ".jsonl"))
+        if not paths:
+            continue
+        mtime = os.path.getmtime(paths[0])
+        if sent.get(sid) == mtime:
+            continue  # nothing new since the last report
+        info = summarize_tail(paths[0])
+        label = names.get(sid) or (d.get("name") if d.get("name") and not re.match(r"^[a-z]+-[0-9a-f]{2}$", d.get("name", "")) else "") \
+            or f"{os.path.basename(d.get('cwd', '') or '?')} · {info['last_prompt'][:30]}"
+        rec = {"sessionId": sid, "session": label, "machine": machine_name(), "cwd": d.get("cwd", ""),
+               "lastActive": int(mtime * 1000), "lastPrompt": info["last_prompt"][:240],
+               "lastSaid": " ".join(info["last_said"].split())[:240], "status": d.get("status", "")}
+        r = subprocess.run(["abus", "post", "--bus", bus, "--topic", "lens-session", "--level", "info", json.dumps(rec)],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            sent[sid] = mtime
+            n += 1
+            if verbose:
+                print(f"published {sid[:8]} {label}")
+    os.makedirs(STATE, exist_ok=True)
+    json.dump({k: v for k, v in sent.items() if k in reg}, open(PUBLISHED, "w"))
+    return n
+
+
+def summarize_tail(path, nbytes=400_000):
+    """Last operator prompt and last visible reply, from the end of a transcript only."""
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        f.seek(max(0, f.tell() - nbytes))
+        lines = f.read().decode("utf-8", "replace").splitlines()[1:]
+    last_prompt, last_said = "", ""
+    for line in lines:
+        try:
+            d = json.loads(line)
+        except Exception:
+            continue
+        if d.get("isSidechain"):
+            continue
+        c = (d.get("message") or {}).get("content")
+        if d.get("type") == "user" and not d.get("isMeta"):
+            t = c if isinstance(c, str) else " ".join(x.get("text", "") for x in (c or []) if isinstance(x, dict) and x.get("type") == "text")
+            if t.strip() and not t.lstrip().startswith("<") and not t.startswith("This session is being continued"):
+                last_prompt = " ".join(t.split())
+        elif d.get("type") == "assistant":
+            for x in c or []:
+                if isinstance(x, dict) and x.get("type") == "text" and x.get("text", "").strip():
+                    last_said = x["text"].strip()
+    return {"last_prompt": last_prompt, "last_said": last_said}
+
+
+def cmd_publish(a):
+    if a.loop:
+        while True:
+            try:
+                publish_once()
+            except Exception:
+                pass
+            time.sleep(a.every)
+    print(f"{publish_once(verbose=True)} session(s) published" if lens_bus() else f"no bus: write {{\"bus\": \"lens\"}} to {LENS_CONFIG}")
+
+
 def cmd_live(a):
     for sid, d in live_sessions().items():
         print(f"{d.get('pid')}\t{sid}\t{d.get('name', '')}\t{d.get('cwd')}")
@@ -440,13 +550,16 @@ def main():
     k.add_argument("--every", type=float, default=5)
     k.add_argument("--once", action="store_true")
     k.add_argument("--no-overwatch", action="store_true")
+    pb = sub.add_parser("publish")
+    pb.add_argument("--loop", action="store_true")
+    pb.add_argument("--every", type=float, default=300)
     ow = sub.add_parser("overwatch")
     ow.add_argument("action", nargs="?", default="status", choices=["status", "open", "close"])
     nm = sub.add_parser("name")
     nm.add_argument("session")
     nm.add_argument("name")
     a = ap.parse_args()
-    {"scan": cmd_scan, "open": cmd_open, "live": cmd_live, "keep-names": cmd_keep_names, "name": cmd_name, "overwatch": cmd_overwatch}[a.cmd](a)
+    {"scan": cmd_scan, "open": cmd_open, "live": cmd_live, "keep-names": cmd_keep_names, "name": cmd_name, "overwatch": cmd_overwatch, "publish": cmd_publish}[a.cmd](a)
 
 
 if __name__ == "__main__":

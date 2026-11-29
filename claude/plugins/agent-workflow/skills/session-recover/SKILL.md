@@ -93,6 +93,13 @@ The keeper runs as a launch agent, so it and Overwatch come back after a restart
 One short reply: the review page link, which tabs were reopened (and which were
 restarted with the prompt), and anything you could not reopen and why.
 
+## Every computer
+
+`session-recover publish` reports this computer's live sessions on the lens bus (`~/.claude/lens/config.json`),
+only when they changed, so Overwatch on any computer can show them in `/lens overview`. The Mac keeper runs it every 5
+minutes. On a Linux machine, run it as a user service:
+`systemctl --user enable --now session-publish.service` with `ExecStart=… session-recover publish --loop`.
+
 ## Changing this
 
 The skill is this file (dfarrel1/dots `claude/plugins/agent-workflow/skills/session-recover/SKILL.md`); the tool is
