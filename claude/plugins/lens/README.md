@@ -39,10 +39,25 @@ One line above the prompt in every session: mode, a sparkline of the last 16 ste
 ◉ lens guide ┊ steps ▁▂▁▅▂▇▃▁ last 2m45s ┊ 7 cards ┊ ★ 1 needs you
 ```
 
+## Work maps
+
+Every 10 minutes or 8 cards, a **work map** of the session: the mainline steps (✓ done, ● active, ○ to do, ✗ blocked),
+offshoots that cropped up, parallel sidequests, progress bars, and an estimated finish with what it rests on.
+`/lens map` shows it now; `/lens map all` shows one line per active session; `/lens map inactive` lists sessions
+that went quiet with work unfinished.
+
+## Overwatch
+
+One tab, **◉ OVERWATCH**, holds the needs-you queue, raises a macOS notification per new ask, and shows every
+active session's map every 30 minutes and inactive unfinished work every hour. The session-recover keeper reopens
+it whenever it is not running. Close it on purpose with `/lens overwatch close`; closing the tab brings it back.
+
+Example and test output is labelled **NOTIONAL**.
+
 ## Decisions and the needs-you queue
 
 Decision cards are classed **design decision**, **your call** (human accountability) or **default** (clear best
-practice, proceeding unless you object). Each shows the recommendation, the other options with their consequences,
+practice, proceeding unless you object). A decision card appears only for a choice the agent itself states or asks about. Each shows the recommendation, the other options with their consequences,
 standard tags (shortcut, durable, risk to a live environment, risk to dependent services), free-text trade-offs,
 and what happens if nobody answers. Your-call and design decisions a session waits on go into one queue
 (`~/.claude/lens/asks`, mirrored to the agent bus where one exists). `/lens asks` opens it from any tab: pick an

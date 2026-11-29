@@ -5,6 +5,8 @@ export type Card =
   | { id: string; kind: 'intent'; at: number; intent: string; realization: string; gaps: string }
   | { id: string; kind: 'step'; at: number; ok: boolean; tool: string; label: string; ms: number; detail: string }
   | { id: string; kind: 'note'; at: number; text: string }
+  | { id: string; kind: 'map'; at: number; map: WorkMap }
+  | { id: string; kind: 'fleet'; at: number; sessions: SessionMap[]; inactive: boolean }
   | { id: string; kind: 'decision'; at: number; cls: 'design' | 'accountability' | 'default'; title: string; why: string; options: DecisionOption[]; ifSilent: string; askId?: string; doc?: string }
   | { id: string; kind: 'diff'; at: number; path: string; diff: string; added: number; removed: number }
 export type Spent = { calls: number; input: number; output: number }
@@ -16,6 +18,9 @@ export type Ask = {
   status: 'open' | 'answered' | 'dismissed'; answer?: string; answeredAt?: number; delivered?: boolean
 }
 export type AskView = { selected: string | null }
+export type MapItem = { name: string; state: 'done' | 'active' | 'todo' | 'blocked' }
+export type WorkMap = { mainline: MapItem[]; offshoots: MapItem[]; sidequests: MapItem[]; eta: string; etaBasis: string }
+export type SessionMap = WorkMap & { sessionId: string; session: string; machine: string; updatedAt: number; lastActive: number }
 export type Mode = 'guide' | 'watch' | 'both' | 'off'
 export type FileRef = { path: string; tool: string; at: number }
 export type KeyRange = { start: number; end: number; why: string }
@@ -23,6 +28,6 @@ export type FileView = { path: string | null; view: 'key' | 'full'; offset: numb
 
 declare module 'claude-code' {
   interface PluginState {
-    lens: { cards: Shaped<Card[]>; mode: Mode; files: Shaped<FileRef[]>; fileView: Shaped<FileView>; keyParts: Shaped<Record<string, KeyRange[]>>; fileText: Shaped<Record<string, string>>; spent: Shaped<Spent>; asks: Shaped<Ask[]>; askView: Shaped<AskView>; pulse: Shaped<number[]> }
+    lens: { cards: Shaped<Card[]>; mode: Mode; files: Shaped<FileRef[]>; fileView: Shaped<FileView>; keyParts: Shaped<Record<string, KeyRange[]>>; fileText: Shaped<Record<string, string>>; spent: Shaped<Spent>; asks: Shaped<Ask[]>; askView: Shaped<AskView>; pulse: Shaped<number[]>; prompts: Shaped<{ first: string; latest: string }> }
   }
 }
