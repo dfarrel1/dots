@@ -5,12 +5,13 @@
   session-top --json          this computer's sessions once, as JSON (what other computers read)
   session-top --hosts a,b     other computers to read (default: "machines" in ~/.claude/lens/config.json)
 
-Keys: ↑/↓ select · enter open its tab (this Mac, iTerm2) · d details · s sort (activity, name, cpu)
-      i hide/show sessions idle over 2 h · m cycle computer · q quit
+Sessions are grouped by what they need: ◆ needs you (waiting on a question or permission), ● working,
+○ waiting for your next message. Sessions quiet for over 30 minutes and those stopped at a usage limit
+fold into one line per project (a shows them); sessions you named always show. Each session takes two lines: its name, computer, time since its last
+real exchange and the last 10 minutes of activity (█ working, ▁ idle), then its latest reply.
 
-Columns: state (● working, ○ waiting for you, ⏸ stopped at a usage limit), computer, session name,
-time since its transcript last changed, CPU and memory of its claude process, the last 10 minutes of
-activity (one cell per minute: █ working, ▁ idle), and the first line of its latest reply.
+Keys: ↑/↓ select · space expand to the last question and reply · o open its tab (this Mac, iTerm2)
+      a all / recent · m one computer at a time · q quit
 
 Reads only local files and `ps` (and `ssh <host> session-top --json` for other computers); costs no
 model calls. Defined in dfarrel1/dots claude/plugins/agent-workflow/bin/session-top.
@@ -50,6 +51,14 @@ def pid_alive(pid):
 _tail_cache = {}
 
 
+def _ts(d):
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return 0.0
+
+
 def tail_info(path):
     """Last prompt and last reply from the end of a transcript, cached by mtime."""
     m = os.path.getmtime(path)
@@ -61,6 +70,7 @@ def tail_info(path):
         f.seek(max(0, f.tell() - 300_000))
         lines = f.read().decode("utf-8", "replace").splitlines()[1:]
     prompt = said = ""
+    spoke = 0.0  # time of the last real exchange: an operator prompt or a visible reply
     for line in lines:
         try:
             d = json.loads(line)
@@ -73,11 +83,13 @@ def tail_info(path):
             t = c if isinstance(c, str) else " ".join(x.get("text", "") for x in (c or []) if isinstance(x, dict) and x.get("type") == "text")
             if t.strip() and not t.lstrip().startswith("<") and not t.startswith("This session is being continued"):
                 prompt = " ".join(t.split())
+                spoke = _ts(d) or spoke
         elif d.get("type") == "assistant":
             for x in c or []:
                 if isinstance(x, dict) and x.get("type") == "text" and x.get("text", "").strip():
                     said = x["text"].strip()
-    info = {"lastPrompt": prompt[:400], "lastSaid": said[:1200]}
+                    spoke = _ts(d) or spoke
+    info = {"lastPrompt": prompt[:400], "lastSaid": said[:1200], "spoke": spoke}
     _tail_cache[path] = (m, info)
     return info
 
@@ -112,15 +124,18 @@ def snapshot():
         info = tail_info(paths[0]) if paths else {"lastPrompt": "", "lastSaid": ""}
         active = os.path.getmtime(paths[0]) if paths else (d.get("updatedAt", 0) / 1000)
         nm = d.get("name") or ""
+        wt = re.search(r"/\.claude/worktrees/([^/]+)", d.get("cwd") or "")
         label = names.get(sid) or (nm if d.get("nameSource") == "user" or not re.match(r"^[a-z0-9-]+-[0-9a-f]{2}$", nm) else "") \
-            or f"{os.path.basename(d.get('cwd') or '?')} · {info['lastPrompt'][:40]}"
-        # busy per the session registry, or its transcript changed in the last 90 s (background jobs, workers)
-        state = "busy" if d.get("status") == "busy" or time.time() - active < 90 else "idle"
-        if state == "idle" and LIMIT_RE.search(info["lastSaid"][-400:]):
+            or (wt.group(1) if wt else "") or (info['lastPrompt'][:60] or os.path.basename(d.get('cwd') or '?'))
+        # working: the registry says busy/shell, or the transcript changed in the last 90 s (background jobs)
+        st = d.get("status")
+        state = "busy" if st in ("busy", "shell") or time.time() - active < 90 else "ask" if st == "waiting" else "idle"
+        if st not in ("busy", "shell") and LIMIT_RE.search(info["lastSaid"][-400:]):
             state = "limit"
+        spoke = info.get("spoke") or active
         cpu, rss = stats.get(str(pid), (0.0, 0))
         rows.append({"sessionId": sid, "machine": me, "session": label, "state": state, "pid": pid,
-                     "active": active, "cpu": cpu, "rss": rss, "cwd": d.get("cwd", ""), **info})
+                     "active": active, "spoke": spoke, "named": bool(names.get(sid) or d.get("nameSource") == "user"), "cpu": cpu, "rss": rss, "cwd": d.get("cwd", ""), **info})
     return rows
 
 
@@ -161,83 +176,172 @@ def focus_tab(name):
                     f'end repeat\nend repeat\nend tell'], capture_output=True)
 
 
+def wrapw(s, w):
+    import textwrap
+    return textwrap.wrap(" ".join(s.split()), max(10, w)) or [""]
+
+
+OVERVIEW = os.path.join(HOME, ".claude", "lens", "overview.json")
+MAPS = os.path.join(HOME, ".claude", "lens", "maps")
+MARK = {"done": "✓", "active": "●", "todo": "○", "blocked": "✗"}
+
+
+def load_maps():
+    """Work maps by session id: this computer's own, plus every computer's from the last overview."""
+    maps, ov = {}, {}
+    try:
+        ov = json.load(open(OVERVIEW))
+        for m in ov.get("sessions", []):
+            if m.get("mainline") and "basic report" not in (m.get("etaBasis") or ""):
+                maps[m["sessionId"]] = m
+    except Exception:
+        pass
+    for f in glob.glob(os.path.join(MAPS, "*.json")):
+        try:
+            m = json.load(open(f))
+            if m.get("sessionId") and (m["sessionId"] not in maps or m.get("updatedAt", 0) >= maps[m["sessionId"]].get("updatedAt", 0)):
+                maps[m["sessionId"]] = m
+        except Exception:
+            pass
+    return maps, ov
+
+
+def progress(m):
+    ml = m.get("mainline") or []
+    done = sum(i.get("state") == "done" for i in ml)
+    cur = next((i for i in ml if i.get("state") == "active"), None) or next((i for i in ml if i.get("state") in ("blocked", "todo")), None)
+    bar = "▰" * done + "▱" * (len(ml) - done)
+    return f"{bar} {done}/{len(ml)}", cur
+
+
+def project(cwd):
+    """The repository a session runs in: the folder after the org in ~/src/<host>/<org>/<repo>, worktrees folded in."""
+    c = re.sub(r"/\.claude/worktrees/.*$", "", cwd or "")
+    m = re.search(r"/src/[^/]+/[^/]+/([^/]+)", c)
+    return m.group(1) if m else (os.path.basename(c) or "?")
+
+
+GROUPS = [("ask", "NEEDS YOU", "waiting on a question or a permission"),
+          ("busy", "WORKING", ""),
+          ("idle", "WAITING FOR YOUR NEXT MESSAGE", "")]
+
+
 def ui(stdscr, hosts):
     curses.curs_set(0)
     curses.use_default_colors()
     for i, c in enumerate([curses.COLOR_GREEN, curses.COLOR_YELLOW, curses.COLOR_CYAN, curses.COLOR_MAGENTA, curses.COLOR_BLUE, curses.COLOR_RED], 1):
         curses.init_pair(i, c, -1)
     G, Y, C, M, B, R = (curses.color_pair(i) for i in range(1, 7))
+    STYLE = {"busy": ("●", G), "ask": ("◆", M), "idle": ("○", Y), "limit": ("⏸", R)}
     stdscr.timeout(2000)
     remotes = [Remote(h) for h in hosts]
     for r in remotes:
         r.start()
     hist = defaultdict(lambda: deque([None] * 10, maxlen=10))  # one cell per minute
-    last_min, sel, sort, hide_idle, only, detail = None, 0, "activity", True, None, False
+    last_min, sel, show_all, only, opened, show_summary = None, 0, False, None, set(), True
     me = machine_name()
+    fresh_s = 30 * 60  # an idle session is "recent" for 30 minutes after its last real exchange
     while True:
+        now = time.time()
         rows = snapshot() + [x for r in remotes for x in r.rows]
-        minute = int(time.time() // 60)
+        maps, ov = load_maps()
+        minute = int(now // 60)
         for x in rows:
             h = hist[x["sessionId"]]
             if minute != last_min:
                 h.append(None)
-            h[-1] = True if x["state"] == "busy" or time.time() - x["active"] < 60 else (h[-1] or False)
+            h[-1] = True if x["state"] == "busy" else (h[-1] or False)
         last_min = minute
         machines = sorted({x["machine"] for x in rows})
-        view = [x for x in rows if (only is None or x["machine"] == only)]
-        folded = [x for x in view if hide_idle and x["state"] != "busy" and time.time() - x["active"] > IDLE_FOLD_S]
-        view = [x for x in view if x not in folded]
-        key = {"activity": lambda x: (x["state"] != "busy", -x["active"]), "name": lambda x: x["session"].lower(), "cpu": lambda x: -x["cpu"]}[sort]
-        view.sort(key=key)
-        sel = max(0, min(sel, len(view) - 1))
+        pool = [x for x in rows if only is None or x["machine"] == only]
+        # sessions you named stay visible; unnamed (worker) sessions fold once quiet for 30 minutes
+        stale = [x for x in pool if not x.get("named") and x["state"] in ("idle", "limit") and now - x.get("spoke", x["active"]) > fresh_s]
+        stopped = [x for x in pool if x["state"] == "limit"]
+        shown = pool if show_all else [x for x in pool if x not in stale and (x["state"] != "limit" or x.get("named"))]
+        # Structure: computer, then project (repository), then its sessions; quiet ones fold per project.
+        rank = {"ask": 0, "busy": 1, "idle": 2, "limit": 3}
+        order = []
+        for mach in sorted({x["machine"] for x in pool}, key=lambda m: (m != me, m)):
+            order.append(("machine", mach))
+            projs = defaultdict(list)
+            for x in pool:
+                if x["machine"] == mach:
+                    projs[project(x["cwd"])].append(x)
+            def heat(item):
+                xs = item[1]
+                return (min(rank[x["state"]] for x in xs), -max(x.get("spoke", x["active"]) for x in xs))
+            for proj, xs in sorted(projs.items(), key=heat):
+                vis = sorted([x for x in xs if x in shown], key=lambda x: (rank[x["state"]], -x.get("spoke", x["active"])))
+                quiet = [x for x in xs if x not in shown]
+                order.append(("proj", (proj, xs, len(quiet))))
+                order += [("sess", x) for x in vis]
+        sessions = [p for k, p in order if k == "sess"]
+        sel = max(0, min(sel, len(sessions) - 1))
         H, W = stdscr.getmaxyx()
         stdscr.erase()
-        busy = sum(x["state"] == "busy" for x in rows)
-        waiting = sum(x["state"] == "idle" and time.time() - x["active"] < IDLE_FOLD_S for x in rows)
-        limit = sum(x["state"] == "limit" for x in rows)
-        head = f" session-top  {time.strftime('%H:%M:%S')}  {len(rows)} sessions on {len(machines)} computers  "
+        n = {k: sum(x["state"] == k for x in rows) for k in ("busy", "ask", "idle", "limit")}
+        head = f" sessions  {time.strftime('%H:%M:%S')}  "
         stdscr.addnstr(0, 0, head, W, curses.A_BOLD)
         x0 = len(head)
-        for txt, attr in ((f"● {busy} working  ", G), (f"○ {waiting} waiting  ", Y), (f"⏸ {limit} stopped  ", R)):
-            if x0 < W:
-                stdscr.addnstr(0, x0, txt, W - x0, attr | curses.A_BOLD)
+        for txt, attr in ((f"◆ {n['ask']} need you  ", M), (f"● {n['busy']} working  ", G), (f"○ {n['idle']} waiting  ", Y), (f"⏸ {n['limit']} stopped", R)):
+            if x0 < W - 1:
+                stdscr.addnstr(0, x0, txt, W - 1 - x0, attr | curses.A_BOLD)
                 x0 += len(txt)
-        src = "  ".join([f"{me}: live"] + [f"{r.host}: " + (f"{ago(r.at)} ago" if r.at else "connecting…") + (f" ({r.err})" if r.err else "") for r in remotes])
-        stdscr.addnstr(1, 0, f" {src}   sort: {sort}  ·  {'idle >2h hidden' if hide_idle else 'showing all'}" + (f"  ·  only {only}" if only else ""), W, curses.A_DIM)
-        cols = f" {'':1} {'COMPUTER':<10} {'SESSION':<34} {'ACTIVE':>6} {'CPU':>5} {'MEM':>5} {'LAST 10 MIN':<11}  LATEST REPLY"
-        stdscr.addnstr(3, 0, cols.ljust(W), W, curses.A_REVERSE)
-        y = 4
-        body_h = H - y - (8 if detail else 2)
-        top = max(0, sel - body_h + 1)
-        for i, x in enumerate(view[top: top + body_h]):
-            idx = top + i
-            mark, attr = {"busy": ("●", G), "idle": ("○", Y), "limit": ("⏸", R)}[x["state"]]
+        src = "   ".join([f"{me}: live"] + [f"{r.host}: " + (f"{ago(r.at)} ago" if r.at else "connecting…") + (f" ({r.err})" if r.err else "") for r in remotes])
+        stdscr.addnstr(1, 0, f" {src}" + (f"   only {only}" if only else ""), W - 1, curses.A_DIM)
+        lines = []  # (text, attr, is_selected_session)
+        if show_summary and ov.get("summary"):
+            lines.append(("", 0, False))
+            lines.append((f" SUMMARY  as of {time.strftime('%H:%M', time.localtime(ov.get('at', 0) / 1000))} · from Overwatch, refreshed every 15 min   (v hides)", curses.A_BOLD, False))
+            for para in ov["summary"].splitlines():
+                for l in wrapw(para.replace("**", ""), W - 4)[:3]:
+                    lines.append(("  " + l, 0, False))
+        si = -1
+        for kind, p in order:
+            if kind == "machine":
+                lines.append(("", 0, False))
+                lines.append((f" ▌{p}", curses.A_BOLD, False))
+                continue
+            if kind == "proj":
+                proj, xs, nq = p
+                tally = "  ".join(f"{STYLE[k][0]}{c}" for k in ("ask", "busy", "idle", "limit") if (c := sum(x["state"] == k for x in xs)))
+                lines.append((f"   {proj}  " + tally + (f"   + {nq} quiet" if nq else ""), C | curses.A_BOLD, False))
+                continue
+            si += 1
+            x, mine = p, si == sel
+            mark, attr = STYLE[x["state"]]
             spark = "".join(" " if v is None else ("█" if v else "▁") for v in hist[x["sessionId"]])
-            reply = " ".join(x["lastSaid"].split()) or ("asked: " + " ".join(x["lastPrompt"].split()) if x["lastPrompt"] else "")
-            line = f" {mark} {x['machine'][:10]:<10} {x['session'][:34]:<34} {ago(x['active']):>6} {x['cpu']:>5.1f} {mem(x['rss']):>5} "
-            a = curses.A_REVERSE if idx == sel else 0
-            stdscr.addnstr(y, 0, line, W, a)
-            stdscr.addnstr(y, 1, mark, 1, attr | a | curses.A_BOLD)
-            if len(line) < W:
-                stdscr.addnstr(y, len(line), spark, W - len(line), C | a)
-            if len(line) + 13 < W:
-                stdscr.addnstr(y, len(line) + 13, reply, W - len(line) - 13, a | (0 if x["state"] == "busy" else curses.A_DIM))
-            y += 1
-        if folded:
-            by = defaultdict(int)
-            for x in folded:
-                by[x["machine"]] += 1
-            stdscr.addnstr(y, 0, "   + " + ", ".join(f"{n} idle over 2h on {m}" for m, n in sorted(by.items())) + "  (i to show)", W, curses.A_DIM)
-        if detail and view:
-            x = view[sel]
-            dy = H - 7
-            stdscr.hline(dy, 0, curses.ACS_HLINE, W)
-            stdscr.addnstr(dy + 1, 1, f"{x['session']}  ·  {x['machine']}  ·  {x['cwd']}  ·  {x['sessionId']}", W - 2, curses.A_BOLD)
-            stdscr.addnstr(dy + 2, 1, "asked:  " + " ".join(x["lastPrompt"].split()), W - 2, B)
-            said = " ".join(x["lastSaid"].split())
-            for k in range(3):
-                stdscr.addnstr(dy + 3 + k, 1, ("replied: " if k == 0 else "         ") + said[k * (W - 12):(k + 1) * (W - 12)], W - 2)
-        stdscr.addnstr(H - 1, 0, " ↑↓ select  enter open tab  d details  s sort  i idle  m computer  q quit ".ljust(W - 1), W - 1, curses.A_REVERSE)
+            m = maps.get(x["sessionId"])
+            prog, cur = progress(m) if m else ("", None)
+            right = (f"{prog}  " if prog else "") + f"{ago(x.get('spoke', x['active']))} ago  {spark}"
+            name = x["session"]
+            room = max(10, W - len(right) - 11)
+            lines.append((f"     {mark} {name[:room]:<{room}}  {right}", (attr if not mine else attr | curses.A_REVERSE) | curses.A_BOLD, mine))
+            said = " ".join(x["lastSaid"].split()) or ("asked: " + " ".join(x["lastPrompt"].split()) if x["lastPrompt"] else "(no reply yet)")
+            if x["sessionId"] in opened:
+                if m:
+                    steps = "   ".join(f"{MARK.get(i.get('state'), '○')} {i.get('name', '')}" for i in m.get("mainline", []))
+                    for k, l in enumerate(wrapw(steps, W - 19)[:2]):
+                        lines.append((("         steps:   " if k == 0 else "                  ") + l, C, False))
+                    if m.get("eta") and m.get("eta") != "unknown":
+                        lines.append((f"         ETA:     {m['eta']}  ({m.get('etaBasis', '')})"[: W - 1], C, False))
+                lines.append(("         asked:   " + " ".join(x["lastPrompt"].split())[: W - 19], B, False))
+                for k, l in enumerate(wrapw(x["lastSaid"] or "(no reply yet)", W - 19)[:4]):
+                    lines.append((("         replied: " if k == 0 else "                  ") + l, 0, False))
+                lines.append((f"         {x['cwd']}  ·  {x['sessionId']}", curses.A_DIM, False))
+            else:
+                now_txt = (f"now: {MARK.get(cur.get('state'), '○')} {cur.get('name', '')}  ·  " if cur else "") + said
+                lines.append((f"         {now_txt[: W - 11]}", curses.A_DIM, False))
+        if not show_all and any(x not in shown for x in pool):
+            lines.append(("", 0, False))
+            lines.append(("   quiet = an unnamed session with no question or reply for 30 min, or stopped at a usage limit   (a shows them)", curses.A_DIM, False))
+        # scroll so the selected session's line is visible
+        sel_line = next((i for i, l in enumerate(lines) if l[2]), 0)
+        body = H - 4
+        top = max(0, min(sel_line - body // 3, len(lines) - body))
+        for i, (t, a, _) in enumerate(lines[top: top + body]):
+            stdscr.addnstr(2 + i, 0, t.ljust(W - 1) if a & curses.A_REVERSE else t, W - 1, a)
+        stdscr.addnstr(H - 1, 0, " ↑↓ select   space expand   o open its tab   a all/recent   v summary   m computer   q quit ".ljust(W - 1), W - 1, curses.A_REVERSE)
         stdscr.refresh()
         ch = stdscr.getch()
         if ch in (ord("q"), 27):
@@ -246,17 +350,19 @@ def ui(stdscr, hosts):
             sel += 1
         elif ch in (curses.KEY_UP, ord("k")):
             sel -= 1
-        elif ch == ord("s"):
-            sort = {"activity": "name", "name": "cpu", "cpu": "activity"}[sort]
-        elif ch == ord("i"):
-            hide_idle = not hide_idle
-        elif ch == ord("d"):
-            detail = not detail
+        elif ch in (ord(" "), curses.KEY_RIGHT, 10, 13, curses.KEY_ENTER) and sessions:
+            opened ^= {sessions[sel]["sessionId"]}
+        elif ch == curses.KEY_LEFT and sessions:
+            opened.discard(sessions[sel]["sessionId"])
+        elif ch == ord("a"):
+            show_all = not show_all
+        elif ch == ord("v"):
+            show_summary = not show_summary
         elif ch == ord("m"):
             opts = [None] + machines
             only = opts[(opts.index(only) + 1) % len(opts)] if only in opts else None
-        elif ch in (10, 13, curses.KEY_ENTER) and view and view[sel]["machine"] == me:
-            focus_tab(view[sel]["session"])
+        elif ch == ord("o") and sessions and sessions[sel]["machine"] == me:
+            focus_tab(sessions[sel]["session"])
 
 
 def main(argv):

@@ -119,3 +119,10 @@ reads the other computers named in `~/.claude/lens/config.json` (`"machines": ["
 10 s with `ssh <host> session-top --json`. Enter jumps to that session's iTerm2 tab; `d` shows the last
 question and reply. It costs no model calls. The Overwatch overview (`/lens overview`) is the
 summarized snapshot; session-top is the live one.
+
+The live view groups sessions by computer, then by project (the repository each runs in), two lines per
+session: its name, work-map progress (`▰▰▱▱ 2/4`) and time since its last question or reply, then its
+current step and latest reply. Space expands a session to its steps, ETA, last question and reply.
+Sessions you named always show; unnamed worker sessions fold once quiet for 30 minutes. The summary
+at the top is Overwatch's plain-words overview (moving, stuck, needs you, duplicated), which Overwatch
+rewrites every 15 minutes into `~/.claude/lens/overview.json`.
