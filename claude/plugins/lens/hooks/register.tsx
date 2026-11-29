@@ -1252,14 +1252,14 @@ function drawCard($: any, card: Card, ui: any) {
         <Box flexDirection="column" borderStyle="double" borderColor="blue" paddingX={1}>
           <Text><Text bold color="blue">◉ OVERVIEW · all work, all computers</Text><Text dimColor>  {hhmmss(card.at)} · {card.sessions.length} sessions on {hosts.length} computer{hosts.length === 1 ? '' : 's'} · </Text>{card.asks ? <Text color="yellow" bold>★ {card.asks} need you</Text> : <Text dimColor>nothing needs you</Text>}</Text>
           {card.summary ? <Box flexDirection="column" marginY={1}><Markdown text={card.summary} /></Box> : null}
-          {hosts.map(h => (
-            <Box key={h} flexDirection="column">
-              <Text bold>▌{h}</Text>
-              {card.sessions.filter(m => m.host === h).map((m, i) => {
+          {hosts.map(host => (
+            <Box key={host} flexDirection="column">
+              <Text bold>▌{host}</Text>
+              {card.sessions.filter(m => m.host === host).map((m, i) => {
                 const idle = Date.now() - m.lastActive
                 const now = m.mainline.find(x => x.state === 'active') ?? m.mainline.find(x => x.state === 'blocked') ?? m.mainline.find(x => x.state === 'todo')
                 return (
-                  <Text key={`${h}${i}`}>
+                  <Text key={`${host}${i}`}>
                     <Text>  {clip(m.session, 32).padEnd(34)}</Text>
                     <Text color="blue">{bar(m.mainline, 12)}</Text>
                     <Text dimColor> {m.mainline.filter(x => x.state === 'done').length}/{m.mainline.length}  </Text>
