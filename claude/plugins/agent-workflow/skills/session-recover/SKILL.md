@@ -92,3 +92,11 @@ The keeper runs as a launch agent, so it and Overwatch come back after a restart
 
 One short reply: the review page link, which tabs were reopened (and which were
 restarted with the prompt), and anything you could not reopen and why.
+
+## Changing this
+
+The skill is this file (dfarrel1/dots `claude/plugins/agent-workflow/skills/session-recover/SKILL.md`); the tool is
+`claude/plugins/agent-workflow/bin/session-recover` (scan, open, name, keep-names, overwatch). The keeper starts
+from `~/.bash_profile` in iTerm2 shells and logs to `~/Library/Logs/session-keeper.log`. To change any of it, tell a
+session "change session-recover: <what you want>"; it edits in a dots worktree, opens a PR, and the merged version
+is what every session and the keeper run.

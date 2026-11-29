@@ -17,7 +17,7 @@ writes the narration in the background, at most one card every 35 seconds.
 | `/lens off` | Nothing. |
 | `/lens default <mode>` | The mode new sessions start in (`guide` unless set). The four commands above change only the current session. |
 | `/lens files` | A pane listing every file the session read or changed, newest first. Press its number to open it in **key parts** view: the important ranges, each with a one-line reason, and the rest collapsed. `m` switches to the full file, `j`/`k` scroll, `b` goes back, Esc closes. |
-| `/lens more [n]` | Expand the latest card (or the nth latest): the mechanism step by step, how to check it yourself, pitfalls, and a small diagram where one helps. Each card also has an **explain more** button. |
+| `/lens more [code]` | Expand a card by the two-character code shown on it (latest if omitted): the mechanism step by step, how to check it yourself, pitfalls, and a small diagram where one helps. Each card also has an **explain more** button. |
 | `/lens example` | Sample output for the current mode. |
 | `/lens cost` | The narrator's token use in this session (Haiku calls, input and output tokens). |
 | `/lens persona <who is watching>` | Tunes the narration to the reader, for example `/lens persona a new team member who knows Python but not Kubernetes`. |
@@ -100,3 +100,14 @@ redacts it and lens narrates from tool calls and messages alone:
   returns with `$.ui.place`; `ui.render` draws it, with code in the engine's own highlighter.
 
 Requires Claude Code 2.1.314 or later with mods enabled (on by default in the terminal from 2.1.287).
+
+## Changing lens
+
+- Everything lens draws is in `hooks/register.tsx`; its stored shapes are in `types/index.d.ts`. The narrator's
+  instructions are the `SYSTEM`, `INTENT_SYSTEM`, `MAP_SYSTEM`, `MORE_SYSTEM`, `KEY_SYSTEM` and `DOC_SYSTEM` strings.
+- The easy way: tell any Claude Code session "change lens: <what you want>". It edits this folder in a worktree,
+  runs `claude plugin validate claude/plugins/lens`, opens a pull request in dfarrel1/dots, and once merged every
+  new session gets it (a running session picks it up with /reload-plugins).
+- Timings and limits are constants at the top of the file: `NARRATE_EVERY_MS`, `INTENT_EVERY_BEATS`,
+  `REMIND_EVERY_CARDS`, `REMIND_MIN_MS`, `MAP_EVERY_MS`, `MAP_EVERY_CARDS`, and the narrator model `NARRATOR_MODEL`.
+- lens prints where it is defined in its help (`/lens`) and in its periodic reminder line.

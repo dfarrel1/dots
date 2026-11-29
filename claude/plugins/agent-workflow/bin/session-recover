@@ -26,6 +26,9 @@
       Keep iTerm2 tab names: its built-in Claude trigger retitles tabs "Chat". `open` records
       each tab's name and starts this loop in the background.
 
+Defined in dfarrel1/dots claude/plugins/agent-workflow/bin/session-recover (skill: skills/session-recover/SKILL.md).
+To change it, tell a session "change session-recover: <what you want>".
+
 Every tab starts with CLAUDE*/VSCODE*/TERM_PROGRAM* variables cleared: a claude
 started from inside another claude inherits CLAUDE_CODE_CHILD_SESSION and turns
 transcript saving off, which loses the session again on the next crash.

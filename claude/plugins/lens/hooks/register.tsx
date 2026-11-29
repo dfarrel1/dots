@@ -108,6 +108,19 @@ function inputFor(tool: string, e: Record<string, unknown>): string {
   return clip(JSON.stringify(rest), 800)
 }
 
+// Two-character code per card (36 x 36), shown on the card and accepted by /lens more|doc <code>.
+const codeOf = (id: string) => {
+  let h = 0
+  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+  return (h % 1296).toString(36).padStart(2, '0')
+}
+async function byCode($: any, code: string, kinds: string[]) {
+  const list = (await read($, cards)).filter(c => kinds.includes(c.kind))
+  const want = code.toLowerCase()
+  return list.find(c => codeOf(c.id) === want) ?? (/^\d+$/.test(want) && Number(want) <= 9 ? list[list.length - Number(want)] : undefined)
+}
+const WHERE = 'lens lives in dfarrel1/dots claude/plugins/lens (hooks/register.tsx draws everything; README "Changing lens"). To change it, tell any session: "change lens: <what you want>".'
+
 async function addCard($: any, card: Card) {
   await update($, cards, list => [...list, card].slice(-300))
   await $.ui.place({ id: card.id })
@@ -720,16 +733,12 @@ export const register: Register = on => {
       return { text: 'Needs-you queue opened, and this tab now raises a macOS notification for each new ask. Press a number to open an ask, then a letter to answer; p = explain in a page; x = dismiss; b = back.' }
     }
     if (verb === 'doc') {
-      const n = Math.max(1, Number(rest[0] || 1) | 0)
-      const ds = (await read($, cards)).filter(c => c.kind === 'decision')
-      const target = ds[ds.length - n]
+      const target = await byCode($, rest[0] || '1', ['decision'])
       if (!target) return { text: 'No decision card yet.' }
       return { text: await decisionDoc($, target) }
     }
     if (verb === 'more') {
-      const n = Math.max(1, Number(rest[0] || 1) | 0)
-      const beats = (await read($, cards)).filter(c => c.kind === 'beat')
-      const target = beats[beats.length - n]
+      const target = await byCode($, rest[0] || '1', ['beat'])
       if (!target) return { text: 'No narrated card to expand yet.' }
       return { text: await explainMore($, target.id) }
     }
@@ -759,12 +768,12 @@ export const register: Register = on => {
         '/lens default <mode>   the mode new sessions start in\n' +
         '/lens files   browse every file this session read or changed, key parts or full\n' +
         '/lens example   show sample output     /lens persona <who is watching>   tune the narration\n' +
-        '/lens more [n]   expand the latest card (or the nth latest): mechanism, how to check it, a diagram\n' +
+        '/lens more [code]   expand a card by the code on it (latest if omitted): mechanism, how to check it, a diagram\n' +
         '/lens map [all|inactive]   this session\'s lines of effort, every active session, or inactive unfinished ones\n' +
         '/lens overwatch [close]   make this tab Overwatch (queue + cross-session maps); close it on purpose\n' +
         '/lens asks   the needs-you queue: open decisions from every session, answer in one place\n' +
-        '/lens doc [n]   a one-page HTML explainer of the latest (or nth) decision, opened in the browser\n' +
-        '/lens cost   the narrator\'s token use in this session',
+        '/lens doc [code]   a one-page HTML explainer of a decision by its code, opened in the browser\n' +
+        '/lens cost   the narrator\'s token use in this session\n\n' + WHERE,
     }
   })
 
@@ -999,6 +1008,7 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column" borderStyle="round" borderColor={head.border} paddingX={1}>
           <Text>
+            <Text dimColor>[{codeOf(card.id)}] </Text>
             <Text backgroundColor={head.bg} color={head.fg} bold>{head.label}</Text>
             <Text dimColor>  {head.sub}</Text>
             {card.id.startsWith('ex') ? <Text color="yellow" bold>  NOTIONAL · example</Text> : null}
@@ -1024,7 +1034,7 @@ export const register: Register = on => {
           ) : null}
           <Box>
             <Button key={`doc-${card.id}`} plain dimColor onPress={() => decisionDoc($, card)}>[ explain in a page ]</Button>
-            <Text dimColor>  {card.doc ? (card.doc.startsWith('/') ? `page: ${card.doc}` : card.doc) : '/lens doc'}</Text>
+            <Text dimColor>  {card.doc ? (card.doc.startsWith('/') ? `page: ${card.doc}` : card.doc) : `/lens doc ${codeOf(card.id)}`}</Text>
             {card.askId ? <Text color="yellow">   ● in the needs-you queue (/lens asks)</Text> : null}
           </Box>
         </Box>
@@ -1120,7 +1130,7 @@ export const register: Register = on => {
       <Box flexDirection="column">
         <Box flexDirection="column" borderStyle="round" borderColor="blue" paddingX={1}>
           {card.id.startsWith('ex') ? <Text color="yellow" bold>NOTIONAL · example, not from this session</Text> : null}
-          <Text bold color="blue">▸ {card.headline}</Text>
+          <Text><Text dimColor>[{codeOf(card.id)}] </Text><Text bold color="blue">▸ {card.headline}</Text></Text>
           {card.insight ? <Text>{card.insight}</Text> : null}
           {badge ? (
             <Text>
@@ -1164,7 +1174,7 @@ export const register: Register = on => {
           </Box>
         ) : (
           <Box paddingLeft={2}>
-            <Button key={`more-${card.id}`} plain dimColor onPress={() => explainMore($, card.id)}>[ explain more ]  or /lens more</Button>
+            <Button key={`more-${card.id}`} plain dimColor onPress={() => explainMore($, card.id)}>{`[ explain more ]  or /lens more ${codeOf(card.id)}`}</Button>
           </Box>
         )}
       </Box>
