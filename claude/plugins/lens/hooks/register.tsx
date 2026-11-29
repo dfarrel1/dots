@@ -533,7 +533,11 @@ async function busSessions($: any): Promise<(SessionMap & { host: string })[]> {
       if (!d?.sessionId) continue
       const prev = latest.get(d.sessionId)
       if (prev && prev.lastActive >= d.lastActive) continue
-      const now: MapItem = { name: clip(d.lastPrompt || d.lastSaid || 'session', 48), state: 'active' }
+      const junk = /^(another claude session sent a message|unattended check|<|this session is being continued)/i
+      const limited = /hit your (weekly|monthly|daily)? ?(usage |spend )?limit/i.test(`${d.lastSaid} ${d.lastPrompt}`)
+      const said = String(d.lastSaid || '').split(/(?<=[.!?])\s/)[0] ?? ''
+      const text = limited ? 'stopped: usage limit' : (said && !junk.test(said) ? said : (!junk.test(d.lastPrompt || '') ? d.lastPrompt : '')) || 'no readable activity'
+      const now: MapItem = { name: clip(text, 60), state: limited ? 'blocked' : 'active' }
       latest.set(d.sessionId, { mainline: [now], offshoots: [], sidequests: [], eta: '—', etaBasis: 'basic report (no work map yet)', sessionId: d.sessionId, session: d.session, machine: d.machine, updatedAt: d.lastActive, lastActive: d.lastActive, host: String(env.host || d.machine || '?') })
     } catch {}
   }
@@ -1279,20 +1283,32 @@ function drawCard($: any, card: Card, ui: any) {
           {hosts.map(host => (
             <Box key={host} flexDirection="column">
               <Text bold>▌{host}</Text>
-              {card.sessions.filter(m => m.host === host).map((m, i) => {
-                const idle = Date.now() - m.lastActive
-                const now = m.mainline.find(x => x.state === 'active') ?? m.mainline.find(x => x.state === 'blocked') ?? m.mainline.find(x => x.state === 'todo')
+              {(() => {
+                const all = card.sessions.filter(m => m.host === host)
+                const shown = all.filter(m => Date.now() - m.lastActive < 2 * 3600_000)
+                const folded = all.filter(m => Date.now() - m.lastActive >= 2 * 3600_000)
+                const rows = shown.map((m, i) => {
+                  const idle = Date.now() - m.lastActive
+                  const isBasic = m.etaBasis === 'basic report (no work map yet)'
+                  const now = m.mainline.find(x => x.state === 'active') ?? m.mainline.find(x => x.state === 'blocked') ?? m.mainline.find(x => x.state === 'todo')
+                  const stopped = now?.name === 'stopped: usage limit'
+                  return (
+                    <Text key={`${host}${i}`}>
+                      <Text>  {clip(m.session, 30).padEnd(32)}</Text>
+                      {isBasic ? <Text dimColor>{'·'.repeat(12)}      </Text> : <Text><Text color="blue">{bar(m.mainline, 12)}</Text><Text dimColor> {m.mainline.filter(x => x.state === 'done').length}/{m.mainline.length}  </Text></Text>}
+                      <Text color={stopped ? 'yellow' : idle < ACTIVE_MS ? 'green' : 'gray'}>{(stopped ? '⏸ stopped ' : idle < ACTIVE_MS ? '● active  ' : `○ idle ${dur(idle)}`).padEnd(13)}</Text>
+                      {isBasic ? null : <Text dimColor>ETA {m.eta}  </Text>}
+                      <Text dimColor={isBasic}>{stopped ? 'usage limit reached' : now ? `${isBasic ? '' : MARK[now.state] + ' '}${clip(now.name, 56)}` : '✓ done'}</Text>
+                    </Text>
+                  )
+                })
                 return (
-                  <Text key={`${host}${i}`}>
-                    <Text>  {clip(m.session, 32).padEnd(34)}</Text>
-                    <Text color="blue">{bar(m.mainline, 12)}</Text>
-                    <Text dimColor> {m.mainline.filter(x => x.state === 'done').length}/{m.mainline.length}  </Text>
-                    <Text color={idle < ACTIVE_MS ? 'green' : 'gray'}>{idle < ACTIVE_MS ? '● active' : `○ idle ${dur(idle)}`}</Text>
-                    <Text dimColor>  ETA {m.eta}  </Text>
-                    <Text>{now ? `${MARK[now.state]} ${clip(now.name, 40)}` : '✓ done'}</Text>
-                  </Text>
+                  <Box flexDirection="column">
+                    {rows}
+                    {folded.length ? <Text dimColor>  + {folded.length} idle over 2h: {clip(folded.map(m => m.session).join(', '), 110)}</Text> : null}
+                  </Box>
                 )
-              })}
+              })()}
             </Box>
           ))}
         </Box>
