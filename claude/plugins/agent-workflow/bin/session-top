@@ -329,12 +329,25 @@ def ui(stdscr, hosts):
         if only and x0 < W - 1:
             stdscr.addnstr(1, x0, f"showing only {only}", W - 1 - x0, curses.A_DIM)
         lines = []  # (text, attr, is_selected_session, machine or None)
-        if show_summary and ov.get("summary"):
-            lines.append(("", 0, False, None))
-            lines.append((f" SUMMARY  as of {time.strftime('%H:%M', time.localtime(ov.get('at', 0) / 1000))} · from Overwatch, refreshed every 15 min   (v hides)", curses.A_BOLD, False, None))
-            for para in ov["summary"].splitlines():
-                for l in wrapw(para.replace("**", ""), W - 4)[:3]:
-                    lines.append(("  " + l, 0, False, None))
+        if show_summary and (ov.get("digest") or ov.get("summary")):
+            # one line per category, items as "session: what", clipped to the width; the full text is in /lens overview
+            age_min = int((now - ov.get("at", 0) / 1000) // 60)
+            stale = age_min > 45
+            lines.append((f" SUMMARY  {age_min} min ago" + ("  (stale: no session has refreshed it)" if stale else "") + "   v hides",
+                          curses.A_BOLD | (curses.A_DIM if stale else 0), False, None))
+            dg = ov.get("digest")
+            if isinstance(dg, dict):
+                for key, label, attr in (("needs", "needs you", M), ("moving", "moving", G), ("stuck", "stuck", Y), ("dupes", "duplicated", C)):
+                    items = dg.get(key) or []
+                    if not items:
+                        continue
+                    body = "  ·  ".join(f"{i.get('session', '')}: {i.get('what', '')}" for i in items)
+                    lines.append((f"  {label:<11}{body}"[: W - 2], attr, False, None))
+            else:  # an older free-text summary: first sentence of each bullet, one line each
+                for para in ov["summary"].splitlines():
+                    para = para.replace("**", "").strip(" -")
+                    if para:
+                        lines.append(("  " + para.split(". ")[0][: W - 4], 0, False, None))
         si = -1
         heads = {}  # machine -> its heading line, pinned at the top while that computer's rows scroll by
         cur_m = None
