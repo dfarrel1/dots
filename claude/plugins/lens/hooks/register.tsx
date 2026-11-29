@@ -1296,7 +1296,7 @@ function drawCard($: any, card: Card, ui: any) {
                     <Text key={`${host}${i}`}>
                       <Text>  {clip(m.session, 30).padEnd(32)}</Text>
                       {isBasic ? <Text dimColor>{'·'.repeat(12)}      </Text> : <Text><Text color="blue">{bar(m.mainline, 12)}</Text><Text dimColor> {m.mainline.filter(x => x.state === 'done').length}/{m.mainline.length}  </Text></Text>}
-                      <Text color={stopped ? 'yellow' : idle < ACTIVE_MS ? 'green' : 'gray'}>{(stopped ? '⏸ stopped ' : idle < ACTIVE_MS ? '● active  ' : `○ idle ${dur(idle)}`).padEnd(13)}</Text>
+                      <Text color={stopped ? 'yellow' : idle < ACTIVE_MS ? 'green' : 'gray'}>{(stopped ? '⏸ stopped ' : idle < ACTIVE_MS ? '● active  ' : `○ idle ${dur(idle)}`).padEnd(16)}</Text>
                       {isBasic ? null : <Text dimColor>ETA {m.eta}  </Text>}
                       <Text dimColor={isBasic}>{stopped ? 'usage limit reached' : now ? `${isBasic ? '' : MARK[now.state] + ' '}${clip(now.name, 56)}` : '✓ done'}</Text>
                     </Text>
