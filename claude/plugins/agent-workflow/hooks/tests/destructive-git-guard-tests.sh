@@ -90,6 +90,14 @@ test_cmd "git stash create"                              deny  "git stash create
 test_cmd "git stash store"                               deny  "git stash store -m wip deadbeef"
 test_cmd "git -C ... stash push"                         deny  "git -C /repo stash push -m wip"
 
+echo "== REPO WITHOUT THE MARKER: stash is ordinary, the rest still refused =="
+cd "$FIX_PLAIN"
+test_cmd "plain repo: git stash"                         allow "git stash"
+test_cmd "plain repo: git stash pop"                     allow "git stash pop"
+test_cmd "plain repo: git reset --hard still refused"    deny  "git reset --hard HEAD"
+test_cmd "plain repo: git push --force still refused"    deny  "git push --force origin main"
+cd "$FIX_REPO"
+
 echo "== REPO-WIRED COPY WINS (no double delivery) =="
 mkdir -p "$FIX_PLAIN/.claude"
 printf '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"x/pretooluse-destructive-git-guard.sh"}]}]}}' > "$FIX_PLAIN/.claude/settings.json"

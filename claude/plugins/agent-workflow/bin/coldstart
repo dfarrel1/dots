@@ -11,10 +11,16 @@
 #                                       cold start could not finish, to re-arm it)
 #   coldstart path [<repo>]             print where the marker lives
 #
-# The marker is <repo>/.claude/coldstart.md (gitignored, per machine):
+# The marker lives outside the repo, in the operator's own state directory:
+#   ${AGENT_COLDSTART_DIR:-~/.claude/state/coldstart}/<sha256 of the repo's main checkout path>.md
+# so a cloned repo cannot plant one: cold start never runs a command from a file the repo carries.
 #   ## Run    shell lines safe to run unattended: start local services, nothing that sends, merges, deploys or deletes
 #   ## Then   what the next session does first, in order; it points at the latest handoff baton commit for state
-# A marker fires once: check moves it to <repo>/.claude/coldstart.consumed/<UTC stamp>.md before acting on it.
+# A marker fires once: check moves it to <same dir>/<sha>.consumed/<UTC stamp>.md before acting on it.
+# All linked worktrees of one repository share one marker (the hash is of the main checkout).
+#
+# Legacy: an older marker at <repo>/.claude/coldstart.md is still read when git does not track it and the
+# current user owns it. A tracked one is refused with a one-line notice and never run.
 #
 # Opt out per person: AGENT_COLDSTART=off (alias GOAT_COLDSTART=off) in the environment.
 
@@ -25,15 +31,40 @@ repo() { # the repo: an explicit argument, the hook's CLAUDE_PROJECT_DIR, the gi
   if [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then printf '%s\n' "$CLAUDE_PROJECT_DIR"; return; fi
   git rev-parse --show-toplevel 2>/dev/null || pwd
 }
-marker() { printf '%s/.claude/coldstart.md\n' "$1"; }
-consumed() { printf '%s/.claude/coldstart.consumed\n' "$1"; }
+main_checkout() { # the repository's main checkout (parent of the common git dir); the path itself outside git
+  local common
+  common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  case "$common" in
+    */.git) (cd "${common%/.git}" 2>/dev/null && pwd -P) && return ;;
+  esac
+  (cd "$1" 2>/dev/null && pwd -P) || printf '%s\n' "$1"
+}
+sha256() { if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi | cut -d' ' -f1; }
+state_dir() { printf '%s\n' "${AGENT_COLDSTART_DIR:-$HOME/.claude/state/coldstart}"; }
+key() { printf '%s' "$(main_checkout "$1")" | sha256; }
+marker() { printf '%s/%s.md\n' "$(state_dir)" "$(key "$1")"; }
+consumed() { printf '%s/%s.consumed\n' "$(state_dir)" "$(key "$1")"; }
+legacy_marker() { printf '%s/.claude/coldstart.md\n' "$1"; }
 section() { awk -v h="## $2" '$0==h{on=1;next} /^## /{on=0} on' "$1"; } # the lines under "## <name>"
+notice() { python3 -c 'import json,sys; print(json.dumps({"systemMessage": sys.argv[1]}))' "$1"; }
 
 cmd_check() {
   [ "${AGENT_COLDSTART:-${GOAT_COLDSTART:-on}}" = "off" ] && exit 0
-  local r m d stamp used log run steps ctx self
-  r="$(repo "${1:-}")"; m="$(marker "$r")"
-  [ -f "$m" ] || exit 0 # the common case: one file test, a few milliseconds
+  local r m lm d stamp used log run steps ctx self
+  r="$(repo "${1:-}")"; m="$(marker "$r")"; lm="$(legacy_marker "$r")"
+  if [ ! -f "$m" ]; then
+    [ -f "$lm" ] || exit 0 # the common case: two file tests, a few milliseconds
+    # A legacy in-repo marker: honoured only when it is this user's own, untracked file.
+    if git -C "$r" ls-files --error-unmatch -- .claude/coldstart.md >/dev/null 2>&1; then
+      notice "cold start: refused $lm because git tracks it (a marker the repo carries could run anyone's commands); nothing was run. To resume, write your own: coldstart leave \"$r\""
+      exit 0
+    fi
+    if [ ! -O "$lm" ]; then
+      notice "cold start: refused $lm because another user owns it; nothing was run."
+      exit 0
+    fi
+    m="$lm"
+  fi
   d="$(consumed "$r")"; mkdir -p "$d"
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"; used="$d/$stamp.md"; log="$d/$stamp.log"
   mv "$m" "$used" 2>/dev/null || exit 0 # flushed before anything runs; a second hook that lost the race does nothing
@@ -64,5 +95,5 @@ case "${1:-}" in
   check) shift; cmd_check "$@" ;;
   leave) shift; cmd_leave "$@" ;;
   path) shift; marker "$(repo "${1:-}")" ;;
-  *) sed -n '2,19p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,27p' "$0" >&2; exit 2 ;;
 esac

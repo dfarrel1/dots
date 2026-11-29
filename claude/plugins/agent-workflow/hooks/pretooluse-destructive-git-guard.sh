@@ -4,7 +4,8 @@
 # Refuses commands that can destroy uncommitted work without warning: reset --hard,
 # push --force (not --force-with-lease), branch -D, checkout ., restore ., clean -f,
 # rm -rf .git, worktree remove --force, and every mutating git stash subcommand
-# (refs/stash is one ref shared by every worktree and every concurrent session).
+# (refs/stash is one ref shared by every worktree and every concurrent session;
+# stash is refused only in repos carrying the workflow marker).
 #
 # Operator override, single-shot, in the command string itself:
 #   AGENT_ALLOW_DESTRUCTIVE_GIT=1 git reset --hard origin/main
@@ -97,8 +98,9 @@ fi
 
 # git stash mutations — refs/stash is repo-global, shared by every worktree and
 # every concurrent session, so a pop in one session can take another's work.
-# Read-only `list` and `show` stay allowed.
-if [ -z "$MATCH" ] && printf '%s' "$CMD" | grep -qE '(^|[[:space:]&|;])git[[:space:]]+(-C[[:space:]]+[^[:space:]]+[[:space:]]+)?stash([[:space:]]|$)'; then
+# Read-only `list` and `show` stay allowed. Only in repos that carry the workflow
+# marker (where concurrent sessions are the point); elsewhere stash is ordinary.
+if [ -z "$MATCH" ] && aw_has_marker && printf '%s' "$CMD" | grep -qE '(^|[[:space:]&|;])git[[:space:]]+(-C[[:space:]]+[^[:space:]]+[[:space:]]+)?stash([[:space:]]|$)'; then
   # Allow read-only subcommands.
   if ! printf '%s' "$CMD" | grep -qE 'stash[[:space:]]+(list|show)([[:space:]]|$)'; then
     MATCH="git stash (mutating subcommand — stash list is repo-global, shared across sessions)"
