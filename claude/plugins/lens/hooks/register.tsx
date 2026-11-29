@@ -541,8 +541,53 @@ From the work maps (each: computer, session, mainline/offshoots/sidequests with 
 count of decisions waiting on the operator, write 3-5 short plain lines: what is moving, what is stuck or idle with
 work unfinished, what needs the operator, and anything that looks duplicated across sessions. Name sessions. No preamble.`
 
+// On request, build a map for every live session on this computer that has none, from the tail of its transcript.
+async function fillMissingMaps($: any) {
+  const root = asksDir.replace(/\/lens\/asks$/, '')
+  const reg = await sh($, ['sh', '-c', `for f in "${root}"/sessions/*.json; do p=$(sed -n 's/.*"pid":\\([0-9]*\\).*/\\1/p' "$f"); kill -0 "$p" 2>/dev/null && cat "$f" && echo; done`])
+  const live: { sessionId: string; cwd: string; name?: string }[] = []
+  for (const line of reg.stdout.split('\n')) { try { const d = JSON.parse(line); if (d.sessionId) live.push(d) } catch {} }
+  let names: Record<string, string> = {}
+  try { names = JSON.parse(await $.fs.read(`${root}/session-recover/tab-names.json`)) } catch {}
+  const have = new Map((await loadMaps($)).map(m => [m.sessionId, m.updatedAt]))
+  const todo = live.filter(d => d.sessionId !== me.sessionId && Date.now() - (have.get(d.sessionId) ?? 0) > ACTIVE_MS).slice(0, 20)
+  await Promise.all(todo.map(async d => {
+    const t = await sh($, ['sh', '-c', `f=$(ls "${root}"/projects/*/${d.sessionId}.jsonl 2>/dev/null | head -1); [ -n "$f" ] && tail -c 400000 "$f"; [ -n "$f" ] && stat -f %m "$f"`])
+    const lines = t.stdout.split('\n')
+    const mtime = Number(lines[lines.length - 1] || lines[lines.length - 2] || 0) * 1000
+    const prompts: string[] = []
+    let lastSaid = ''
+    for (const line of lines) {
+      try {
+        const r = JSON.parse(line)
+        if (r.isSidechain) continue
+        const c = r.message?.content
+        if (r.type === 'user' && !r.isMeta) {
+          const tx = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((x: any) => x?.type === 'text').map((x: any) => x.text).join(' ') : ''
+          if (tx && !tx.startsWith('<') && !tx.startsWith('This session is being continued')) prompts.push(oneLine(tx).slice(0, 400))
+        } else if (r.type === 'assistant' && Array.isArray(c)) {
+          const tx = c.filter((x: any) => x?.type === 'text').map((x: any) => x.text).join(' ')
+          if (tx.trim()) lastSaid = tx
+        }
+      } catch {}
+    }
+    if (!prompts.length && !lastSaid) return
+    const res = await $.model.complete({ model: NARRATOR_MODEL, system: MAP_SYSTEM, prompt: `Operator prompts (oldest to newest):\n${prompts.slice(-8).join('\n')}\n\nThe session's latest reply:\n${clip(lastSaid, 3000)}`, maxTokens: 600, timeoutMs: 45_000 })
+    tally(res)
+    const j = res.isAnswered ? parseJson(res.text) : null
+    if (!j || !Array.isArray(j.mainline)) return
+    const items = (xs: any): MapItem[] => (Array.isArray(xs) ? xs : []).slice(0, 8).map((x: any) => ({ name: clip(String(x?.name ?? ''), 48), state: ['done', 'active', 'todo', 'blocked'].includes(x?.state) ? x.state : 'todo' }))
+    const label = names[d.sessionId] || (d.name && !/^[a-z]+-[0-9a-f]{2}$/.test(d.name) ? d.name : '') || `${d.cwd.split('/').pop()} · ${clip(prompts[prompts.length - 1] ?? '', 30)}`
+    const sm: SessionMap = { mainline: items(j.mainline), offshoots: items(j.offshoots).slice(0, 5), sidequests: items(j.sidequests).slice(0, 5), eta: clip(String(j.eta ?? 'unknown'), 30), etaBasis: clip(String(j.eta_basis ?? ''), 120), sessionId: d.sessionId, session: label, machine: me.machine, updatedAt: Date.now(), lastActive: mtime || Date.now() }
+    await $.fs.write(`${mapsDir()}/${d.sessionId}.json`, JSON.stringify(sm, null, 1))
+    await busPost($, 'lens-map', sm)
+  }))
+}
+
 async function overviewCard($: any) {
   if (!asksDir) await initQueue($)
+  await sh($, ['mkdir', '-p', mapsDir()])
+  await fillMissingMaps($)
   const local = (await loadMaps($)).map(m => ({ ...m, host: m.machine || 'this computer' }))
   const remote = await busMaps($)
   const byId = new Map<string, SessionMap & { host: string }>()
@@ -840,7 +885,7 @@ export const register: Register = on => {
     }
     if (verb === 'overview') {
       await overviewCard($)
-      return { text: 'Overview of every session on every computer, above.' }
+      return { text: 'Overview of every session on every computer, above (maps built on request for sessions that had none).' }
     }
     if (verb === 'art') {
       lastArtAt = 0
