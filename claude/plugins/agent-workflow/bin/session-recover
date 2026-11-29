@@ -343,7 +343,7 @@ def cmd_name(a):
 
 
 # ── overwatch: one session that watches every other session's asks and maps ──
-OVERWATCH_DIR = os.path.expanduser("~/src")  # neutral place to live; overridable with SESSION_RECOVER_OVERWATCH_DIR
+OVERWATCH_DIR = os.path.expanduser("~/src/github.com/USAREUR-AF")  # must be a folder Claude Code trusts; override with SESSION_RECOVER_OVERWATCH_DIR
 OVERWATCH_CLOSED = os.path.join(STATE, "overwatch.closed")
 OVERWATCH_NAME = "◉ OVERWATCH"
 
@@ -353,6 +353,19 @@ def overwatch_running():
     return re.search(r"^claude .*--name overwatch(\s|$)", ps, re.M) is not None
 
 
+_last_attempt = [0.0]
+
+
+def _overwatch_tab():
+    """iTerm2 session id of a tab named OVERWATCH, if one exists."""
+    r = subprocess.run(["osascript", "-e", LIST_TABS], capture_output=True, text=True)
+    for line in r.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3 and "OVERWATCH" in parts[2]:
+            return parts[0]
+    return None
+
+
 def overwatch_open(force=False):
     if force and os.path.exists(OVERWATCH_CLOSED):
         os.remove(OVERWATCH_CLOSED)
@@ -360,6 +373,9 @@ def overwatch_open(force=False):
         return False
     if not os.path.isdir("/Applications/iTerm.app"):
         return False
+    if not force and time.time() - _last_attempt[0] < 120:  # at most one attempt every 2 minutes
+        return False
+    _last_attempt[0] = time.time()
     d = os.environ.get("SESSION_RECOVER_OVERWATCH_DIR", OVERWATCH_DIR)
     os.makedirs(STATE, exist_ok=True)
     script = os.path.join(STATE, "overwatch.sh")
@@ -372,6 +388,13 @@ def overwatch_open(force=False):
                 "exec bash -l\n")
     os.chmod(script, 0o755)
     remember_name("overwatch", OVERWATCH_NAME)
+    existing = _overwatch_tab()
+    if existing:  # the tab is there but Claude is not running in it: restart Claude in that tab, never a second tab
+        subprocess.run(["osascript", "-e",
+                        f'tell application "iTerm2" to repeat with w in windows\nrepeat with t in tabs of w\n'
+                        f'if id of current session of t is "{existing}" then tell current session of t to write text {osa_str("bash -l " + script)}\n'
+                        f'end repeat\nend repeat'], capture_output=True)
+        return True
     osa = ['tell application "iTerm2"',
            'if (count of windows) is 0 then',
            f'create window with profile "claude-session" command {osa_str("/bin/bash -l " + script)}',
