@@ -610,10 +610,12 @@ async function fillMissingMaps($: any) {
   }))
 }
 
-async function overviewCard($: any) {
+// The overview without drawing it: maps from every computer, merged, and a plain-words summary. It is also saved to
+// ~/.claude/lens/overview.json, which the live terminal view (session-top) shows at its top.
+async function buildOverview($: any, fill: boolean) {
   if (!asksDir) await initQueue($)
   await sh($, ['mkdir', '-p', mapsDir()])
-  await fillMissingMaps($)
+  if (fill) await fillMissingMaps($)
   const local = (await loadMaps($)).map(m => ({ ...m, host: m.machine || 'this computer' }))
   const remote = [...(await busSessions($)), ...(await busMaps($))]
   const byId = new Map<string, SessionMap & { host: string }>()
@@ -630,8 +632,16 @@ async function overviewCard($: any) {
   const asks = (await read($, asksAtom)).length
   const res = await $.model.complete({ model: NARRATOR_MODEL, system: OVERVIEW_SYSTEM, prompt: JSON.stringify({ asks, sessions: sessions.map(m => ({ computer: m.host, session: m.session, idleMin: Math.round((Date.now() - m.lastActive) / 60000), eta: m.eta, mainline: m.mainline, offshoots: m.offshoots, sidequests: m.sidequests })) }).slice(0, 30000), maxTokens: 500, timeoutMs: 45_000 })
   tally(res)
-  await addCard($, { id: `o${uid()}`, kind: 'overview', at: Date.now(), sessions, asks, summary: res.isAnswered ? res.text.trim() : '' })
+  const summary = res.isAnswered ? res.text.trim() : ''
+  try { await $.fs.write(asksDir.replace(/\/asks$/, '/overview.json'), JSON.stringify({ at: Date.now(), asks, summary, sessions })) } catch {}
+  return { sessions, asks, summary }
 }
+
+async function overviewCard($: any) {
+  const o = await buildOverview($, true)
+  await addCard($, { id: `o${uid()}`, kind: 'overview', at: Date.now(), ...o })
+}
+let lastOverviewFile = 0
 
 const ACTIVE_MS = 30 * 60_000
 const unfinished = (m: WorkMap) => [...m.mainline, ...m.offshoots, ...m.sidequests].some(i => i.state !== 'done')
@@ -981,6 +991,8 @@ export const register: Register = on => {
         if (((await $.store.get('notifier')) as string | undefined) !== me.sessionId) return
         if (Date.now() - lastFleet >= 30 * 60_000) { lastFleet = Date.now(); await fleetCard($, false) }
         if (Date.now() - lastInactive >= 60 * 60_000) { lastInactive = Date.now(); await fleetCard($, true) }
+        // keep the live view's summary fresh: one small model call every 15 minutes, no cards drawn
+        if (Date.now() - lastOverviewFile >= 15 * 60_000) { lastOverviewFile = Date.now(); await buildOverview($, false) }
       })()
     })
     $.clock.every(1000, () => {
