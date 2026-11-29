@@ -46,3 +46,6 @@ xtra/restore_script.sha256
 .state/
 .secrets_staging/
 secrets_bundle.tar.gz
+# python bytecode caches
+__pycache__/
+*.pyc
