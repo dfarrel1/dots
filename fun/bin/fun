@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""fun: a small card in a dotted frame, for any terminal.
+
+Decks come from JSON packs, {"kind": "mind" | "goat" | "card", "items": [...]}, found in:
+  $FUN_PACKS (colon-separated dirs), ~/.config/fun/packs, and the packs that ship with lens
+  (<dots>/claude/plugins/lens/packs). lens in Claude Code reads the same packs and the same
+  on/off switch (~/.config/fun/off), so `fun off` and `/nofun` are one switch.
+
+  fun                 one card, by odds (mind 4 : goat 1 : card 1 by default)
+  fun mind|goat|card  one card from that deck
+  fun --at-most 30m   show one only if none was shown in the last 30 minutes (for shell start-up)
+  fun off | on        turn it off or on everywhere (lens too)
+  fun stats           deck sizes and how many are left before a repeat
+  fun weights mind=4 goat=1 card=1
+Each deck is dealt without repeats until it runs out. NO_COLOR is respected.
+"""
+import json, os, random, re, shutil, sys, textwrap, time
+from pathlib import Path
+
+HOME = Path.home()
+CONF = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "fun"
+STATE = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local" / "state")) / "fun"
+HERE = Path(__file__).resolve().parent
+DECKS = ["mind", "goat", "card"]
+DEFAULT_WEIGHTS = {"mind": 4, "goat": 1, "card": 1}
+RARITY = {"common": "●", "uncommon": "◆", "rare": "★", "mythic": "✶"}
+COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def c(code, s):
+    return f"\033[{code}m{s}\033[0m" if COLOR and s else s
+
+
+def pack_dirs():
+    dirs = [Path(p) for p in os.environ.get("FUN_PACKS", "").split(":") if p]
+    dirs += [CONF / "packs", HERE.parent.parent / "claude" / "plugins" / "lens" / "packs"]
+    return [d for d in dirs if d.is_dir()]
+
+
+def load():
+    decks = {d: [] for d in DECKS}
+    for d in pack_dirs():
+        for f in sorted(d.glob("*.json")):
+            try:
+                p = json.loads(f.read_text())
+            except Exception:
+                continue
+            if isinstance(p, dict) and p.get("kind") in decks and isinstance(p.get("items"), list):
+                decks[p["kind"]] += p["items"]
+    return decks
+
+
+def read_json(path, default):
+    try:
+        return json.loads(path.read_text())
+    except Exception:
+        return default
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(value))
+    tmp.replace(path)
+
+
+def deal(deck, n):
+    st = read_json(STATE / "deal.json", {})
+    cur = st.get(deck) or {}
+    if cur.get("n") != n or not cur.get("order"):
+        order = list(range(n))
+        random.shuffle(order)
+        cur = {"n": n, "order": order}
+    i = cur["order"].pop()
+    st[deck] = cur
+    write_json(STATE / "deal.json", st)
+    return i
+
+
+def weights():
+    w = dict(DEFAULT_WEIGHTS)
+    w.update(read_json(CONF / "weights.json", {}))
+    return w
+
+
+def wrap(s, w):
+    return textwrap.wrap(s, w) or [""]
+
+
+def rows_for(deck, it, w):
+    """Rows are (text, ansi-code). Mirrors lens's card layout."""
+    art = [(str(l).replace("\t", "  ")[: w], "36") for l in (it.get("art") or [])]
+    if deck == "mind":
+        title = it.get("verdict") == "title"
+        rows = art + [("", "")] + [(l, "") for l in wrap(f"“{it['quote']}”", w)]
+        if it.get("english"):
+            rows += [(l, "") for l in wrap(f"({it['english']})", w)]
+        who = f"— title of {it['who']}'s {it['source']}" if title else f"— {it['who']}, {it['source']}"
+        rows += [(l, "2;3") for l in wrap(who, w)]
+        tier = it.get("tier", "classic")
+        cap = "✦ for fun · " + (f"{tier} · " if tier != "classic" else "") + ("a title, not a quote · " if title else "") + str(it.get("concept", ""))
+    elif deck == "goat":
+        r = it.get("rarity", "")
+        rows = [(f"{it['name']}  {RARITY.get(r, '')} {r}".rstrip(), "1;33"), (it.get("type", "Goat"), "2"), ("", "")] + art
+        stats = list((it.get("stats") or {}).items())[:4]
+        if stats:
+            rows += [("", "")] + [(f"{k:<9} {'▰' * int(v)}{'▱' * (10 - int(v))} {v}", "35") for k, v in stats]
+        rows += [("", "")] + [(l, "") for l in wrap(it.get("ability") or it.get("caper", ""), w)]
+        if it.get("flavor"):
+            rows += [(l, "2;3") for l in wrap(it["flavor"], w)]
+        cap = "✦ for fun · goat card"
+    else:
+        idea = it.get("idea") or []
+        idea = idea if isinstance(idea, list) else [str(idea)]
+        rows = [(f"◇ {it['title']}", "1;34"), ("", "")] + art + [("", "")]
+        rows += [(l, "") for line in idea for l in wrap(line, w)]
+        if it.get("source"):
+            rows.append((it["source"], "2;3"))
+        cap = "◇ flashcard · real concept"
+    return rows, cap
+
+
+def frame(rows, cap):
+    inner = max(20, max(len(t) for t, _ in rows))
+    edge = c("2", "·" + "┈" * (inner + 2) + "·")
+    out = [edge] + [c("2", "┊ ") + c(code, t) + " " * (inner - len(t)) + c("2", " ┊") for t, code in rows] + [edge, c("2;3", "  " + cap)]
+    return "\n".join(out)
+
+
+def parse_window(s):
+    m = re.fullmatch(r"(\d+)([smhd]?)", s)
+    if not m:
+        sys.exit(f"fun: bad window {s!r}; use e.g. 30m, 2h")
+    return int(m.group(1)) * {"": 60, "s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+
+
+def main(argv):
+    args = list(argv)
+    if args and args[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return
+    if args and args[0] == "off":
+        CONF.mkdir(parents=True, exist_ok=True)
+        (CONF / "off").touch()
+        print("fun is off here and in lens. `fun on` turns it back on.")
+        return
+    if args and args[0] == "on":
+        (CONF / "off").unlink(missing_ok=True)
+        args = args[1:]
+    decks = load()
+    if args and args[0] == "stats":
+        st = read_json(STATE / "deal.json", {})
+        for d in DECKS:
+            left = len((st.get(d) or {}).get("order") or []) or len(decks[d])
+            print(f"{d:<5} {len(decks[d]):>5} cards, {left} before a repeat")
+        print("packs:", ", ".join(str(p) for p in pack_dirs()) or "none found")
+        return
+    if args and args[0] == "weights":
+        w = weights()
+        for kv in args[1:]:
+            k, _, v = kv.partition("=")
+            if k in DECKS and v.isdigit():
+                w[k] = int(v)
+        if args[1:]:
+            write_json(CONF / "weights.json", w)
+        print(" ".join(f"{k}={w[k]}" for k in DECKS))
+        return
+    if "--at-most" in args:
+        i = args.index("--at-most")
+        window = parse_window(args[i + 1] if i + 1 < len(args) else "30m")
+        del args[i : i + 2]
+        if (CONF / "off").exists():
+            return
+        last = read_json(STATE / "last.json", {}).get("at", 0)
+        if time.time() - last < window:
+            return
+    only = args[0] if args and args[0] in DECKS else None
+    live = [d for d in DECKS if decks[d] and (only == d or (not only and weights().get(d, 0) > 0))]
+    if not live:
+        print("fun: no cards found. Packs go in ~/.config/fun/packs (see `fun --help`).", file=sys.stderr)
+        return
+    w = weights()
+    deck = only or random.choices(live, weights=[w.get(d, 0) for d in live])[0]
+    it = decks[deck][deal(deck, len(decks[deck]))]
+    width = min(62, max(30, shutil.get_terminal_size((80, 24)).columns - 6))
+    print(frame(*rows_for(deck, it, width)))
+    write_json(STATE / "last.json", {"at": time.time()})
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

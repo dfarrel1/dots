@@ -277,9 +277,9 @@ async function narrate($: any) {
       await addCard($, { id: `m${uid()}`, kind: 'map', at: Date.now(), map: m })
       await timeCard($)
       const newlyDone = m.mainline.find(i => i.state === 'done' && before && before.mainline.some(b => b.name === i.name && b.state !== 'done'))
-      if (newlyDone) await maybeArt($, batch, newlyDone.name)
+      if (newlyDone) await maybeArt($, newlyDone.name)
     }
-    await maybeArt($, batch)
+    await maybeArt($)
     if (((await $.store.get('notifier')) as string | undefined) === me.sessionId) {
       if (Date.now() - lastFleet >= 30 * 60_000) { lastFleet = Date.now(); await fleetCard($, false) }
       if (Date.now() - lastInactive >= 60 * 60_000) { lastInactive = Date.now(); await fleetCard($, true) }
@@ -650,37 +650,167 @@ const bar = (items: MapItem[], width = 20) => {
 const MARK: Record<string, string> = { done: '✓', active: '●', todo: '○', blocked: '✗' }
 
 
-// ── ASCII art: small, on-topic, at most one piece every 15 minutes ──
-const ART: { key: string; match: RegExp; art: string; caption: string }[] = [
-  { key: 'net', match: /\b(ssh|ping|curl|dig|netbird|wireguard|wg |route|nmap|tailscale|relay|dns|tcp|udp)\b/i, caption: 'packets, finding their way',
-    art: ' [laptop]──┐          ┌──[peer]\n           ├──(◉ wg)──┤\n [ thor ]──┘  relay   └──[peer]' },
-  { key: 'git', match: /\bgit (commit|push|merge|rebase|checkout|worktree|branch)|pull request|\bgh pr\b/i, caption: 'history, being written',
-    art: ' ●──●──●──●──●  main\n     \\        /\n      ●──●──●    feature' },
-  { key: 'db', match: /\b(postgres|psql|sqlite|spock|sql|database|migration)\b/i, caption: 'rows at rest',
-    art: '   .-----.\n  (       )\n  |`-----\'|  pg\n  |       |\n  `-------\'' },
-  { key: 'build', match: /\b(cargo|rustc|go build|make|npm run build|tsc|compile|bazel)\b/i, caption: 'turning source into binaries',
-    art: '   _  _     _\n  ( )( )   (_)  ⚙ ⚙\n   build ──► ▣ artifact' },
-  { key: 'test', match: /\b(pytest|cargo test|go test|npm test|vitest|jest|unittest|test suite)\b/i, caption: 'one assert at a time',
-    art: '  ┌─────────────────┐\n  │ ✓ ✓ ✓ ✓ ✓ ✓ ✓ ✓ │\n  └─────────────────┘' },
-  { key: 'deploy', match: /\b(deploy|ansible|terraform|rollout|release|kubectl|docker compose up)\b/i, caption: 'ship it (carefully)',
-    art: '      /\\\n     /  \\\n    | ◉◉ |\n    |____|\n    /_/\\_\\\n     ^^^^' },
-  { key: 'docs', match: /\b(readme|\.md\b|docs\/|markdown|adr|runbook)\b/i, caption: 'words that outlive the session',
-    art: '  ┌────────┐\n  │ ≡≡≡≡≡≡ │\n  │ ≡≡≡≡   │\n  │ ≡≡≡≡≡  │\n  └────────┘' },
-  { key: 'goat', match: /\bgoat/i, caption: 'the goat abides',
-    art: '    \\,,/\n    (oo)____\n     \\/     )\\\n      ||--||' },
-]
+// ── The break rotation: one dotted-frame card at most every 15 minutes, never about the work ──
+// Decks: `mind` (real quotes with a visualization), `fresh` (made now by the model, never a quote),
+// and any pack in <plugin>/packs or ~/.config/fun/packs: {"kind": "mind"|"goat"|"card", "items": [...]}.
+// Odds, not order: weights in the store (`/lens art weights`); each deck is dealt without repeats.
+type Deck = 'mind' | 'fresh' | 'goat' | 'card'
+const DECKS: Deck[] = ['mind', 'fresh', 'goat', 'card']
+const DEFAULT_WEIGHTS: Record<Deck, number> = { mind: 4, fresh: 1, goat: 1, card: 1 }
+const BREAK_EVERY_MS = 15 * 60_000
+let packs: Record<string, any[]> | null = null
 let lastArtAt = 0
-const shownArt = new Set<string>()
-// Decorative, so it must match the work: test the commands run (never reasoning or output),
-// and only when most of the batch's tool calls are that kind of work.
-async function maybeArt($: any, batch: Ev[], milestone?: string) {
-  if (Date.now() - lastArtAt < 15 * 60_000) return
-  const calls = batch.filter(ev => ev.kind === 'tool').map(ev => `${ev.tool} ${ev.input}`)
-  if (calls.length === 0) return
-  const pick = ART.find(a => calls.filter(c => a.match.test(c)).length * 2 > calls.length && (milestone || !shownArt.has(a.key)))
-  if (!pick) return
-  lastArtAt = Date.now(); shownArt.add(pick.key)
-  await addCard($, { id: `a${uid()}`, kind: 'art', at: Date.now(), art: pick.art, caption: milestone ? `✓ milestone: ${milestone}` : pick.caption })
+// Shared with the `fun` command for any terminal: same packs dir, same off switch.
+let funConf = ''
+async function funDir($: any): Promise<string> {
+  if (!funConf) funConf = `${(await sh($, ['printenv', 'HOME'])).stdout.trim()}/.config/fun`
+  return funConf
+}
+async function funOff($: any): Promise<boolean> {
+  try { return await $.fs.exists(`${await funDir($)}/off`) } catch { return false }
+}
+
+async function loadPacks($: any): Promise<Record<string, any[]>> {
+  if (packs) return packs
+  const out: Record<string, any[]> = { mind: [], goat: [], card: [] }
+  for (const dir of [`${$.plugin.root}/packs`, `${await funDir($)}/packs`]) {
+    let entries: any[] = []
+    try { entries = await $.fs.list(dir) } catch { continue }
+    for (const e of entries) {
+      if (!String(e.name).endsWith('.json')) continue
+      try {
+        const p = JSON.parse(await $.fs.read(`${dir}/${e.name}`))
+        if (p && Array.isArray(p.items) && out[p.kind]) out[p.kind]!.push(...p.items)
+      } catch {}
+    }
+  }
+  packs = out
+  return out
+}
+
+async function deal($: any, deck: string, n: number): Promise<number> {
+  const key = `deal:${deck}`
+  let st = (await $.store.get(key)) as { n: number; order: number[] } | undefined
+  if (!st || st.n !== n || !st.order?.length) {
+    const order = [...Array(n).keys()]
+    for (let i = n - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j]!, order[i]!] }
+    st = { n, order }
+  }
+  const i = st.order.pop()!
+  await $.store.set(key, st)
+  return i
+}
+
+async function weights($: any): Promise<Record<Deck, number>> {
+  return { ...DEFAULT_WEIGHTS, ...(((await $.store.get('artWeights')) as Partial<Record<Deck, number>>) ?? {}) }
+}
+
+const ARTW = 56
+function wrap(s: string, w = ARTW): string[] {
+  const out: string[] = []
+  let line = ''
+  for (const word of s.split(/\s+/).filter(Boolean)) {
+    if (line && (line + ' ' + word).length > w) { out.push(line); line = word } else line = line ? line + ' ' + word : word
+  }
+  if (line) out.push(line)
+  return out
+}
+const artOf = (a: unknown) => (Array.isArray(a) ? a : []).map(l => String(l).replace(/\t/g, '  ').slice(0, 60)).join('\n')
+const RARITY: Record<string, string> = { common: '●', uncommon: '◆', rare: '★', mythic: '✶' }
+
+function mindCard(m: any): Card {
+  const isTitle = m.verdict === 'title'
+  const text = [...wrap(`“${m.quote}”`), ...(m.english ? wrap(`(${m.english})`) : [])]
+  const foot = wrap(isTitle ? `— title of ${m.who}'s ${m.source}` : `— ${m.who}, ${m.source}`)
+  const tier = m.tier && m.tier !== 'classic' ? `${m.tier} · ` : ''
+  return { id: `a${uid()}`, kind: 'art', at: Date.now(), deck: 'mind', art: artOf(m.art), text, foot,
+    caption: `✦ for fun · ${tier}${isTitle ? 'a title, not a quote · ' : ''}${m.concept ?? m.field ?? ''}` }
+}
+function goatCard(g: any): Card {
+  const stats = Object.entries(g.stats ?? {}).slice(0, 4).map(([k, v]) => [String(k), Math.max(0, Math.min(10, Number(v) || 0))] as [string, number])
+  return { id: `a${uid()}`, kind: 'art', at: Date.now(), deck: 'goat', art: artOf(g.art),
+    title: `${g.name}${g.rarity ? '  ' + (RARITY[g.rarity] ?? '') + ' ' + g.rarity : ''}`, sub: g.type ?? 'Goat',
+    stats, text: wrap(g.ability ?? g.caper ?? ''), foot: g.flavor ? wrap(g.flavor) : [],
+    caption: '✦ for fun · goat card' }
+}
+function flashCard(c: any): Card {
+  return { id: `a${uid()}`, kind: 'art', at: Date.now(), deck: 'card', art: artOf(c.art),
+    title: `◇ ${c.title}`, text: (Array.isArray(c.idea) ? c.idea : [String(c.idea ?? '')]).flatMap((l: string) => wrap(l)),
+    foot: c.source ? [c.source] : [], caption: '◇ flashcard · real concept' }
+}
+
+const FRESH_SYSTEM = `You make one small, original, nerdy terminal card about a real idea from mathematics, physics, computer science, information theory, complexity theory, dynamical systems, game theory, network theory, biology or philosophy. Prefer surprising, little-known, true ideas over famous ones. Reply with JSON only:
+{"concept": "<1-5 words>", "who": "<the person or field the idea comes from>", "line": "<one or two sentences in your own words explaining the idea. NOT a quotation: never put words in anyone's mouth>", "art": ["<2 to 7 lines, each at most 56 monospace characters, ASCII and box-drawing only, no emoji, visualizing the idea>"]}`
+
+async function freshCard($: any): Promise<Card | null> {
+  const recent = ((await $.store.get('freshRecent')) as string[] | undefined) ?? []
+  const res = await $.model.complete({ model: NARRATOR_MODEL, system: FRESH_SYSTEM,
+    prompt: `Recent concepts, do not repeat: ${recent.join('; ') || 'none'}`, maxTokens: 500, timeoutMs: 30_000 })
+  tally(res)
+  if (!res.isAnswered) return null
+  let o: any
+  try { o = JSON.parse(res.text.slice(res.text.indexOf('{'), res.text.lastIndexOf('}') + 1)) } catch { return null }
+  if (!o?.line || !Array.isArray(o.art)) return null
+  await $.store.set('freshRecent', [...recent, String(o.concept)].slice(-50))
+  return { id: `a${uid()}`, kind: 'art', at: Date.now(), deck: 'fresh', art: artOf(o.art.slice(0, 7)),
+    text: wrap(String(o.line)), foot: o.who ? [`after ${o.who}`] : [], caption: `✦ for fun · made fresh, not a quote · ${o.concept ?? ''}` }
+}
+
+async function drawFrom($: any, deck: Deck): Promise<Card | null> {
+  if (deck === 'fresh') return freshCard($)
+  const p = await loadPacks($)
+  const items = p[deck] ?? []
+  if (!items.length) return null
+  const it = items[await deal($, deck, items.length)]
+  return deck === 'mind' ? mindCard(it) : deck === 'goat' ? goatCard(it) : flashCard(it)
+}
+
+async function breakCard($: any, only?: Deck): Promise<Card | null> {
+  if (only) return drawFrom($, only)
+  const p = await loadPacks($)
+  const w = await weights($)
+  const live = DECKS.filter(d => (w[d] ?? 0) > 0 && (d === 'fresh' || (p[d]?.length ?? 0) > 0))
+  let r = Math.random() * live.reduce((a, d) => a + w[d], 0)
+  const pick = live.find(d => (r -= w[d]) < 0) ?? live[0]
+  return pick ? drawFrom($, pick) : null
+}
+
+async function maybeArt($: any, milestone?: string) {
+  if (Date.now() - lastArtAt < BREAK_EVERY_MS || (await funOff($))) return
+  lastArtAt = Date.now()
+  const c = await breakCard($)
+  if (c) await addCard($, milestone && c.kind === 'art' ? { ...c, caption: `${c.caption} · ✓ milestone: ${milestone}` } : c)
+}
+
+async function artCommand($: any, args: string[]): Promise<{ text: string }> {
+  const [sub, ...more] = args
+  if (sub === 'off') {
+    await sh($, ['mkdir', '-p', await funDir($)])
+    await $.fs.write(`${await funDir($)}/off`, '')
+    return { text: 'Fun rotation off here and in the `fun` terminal command. /fun turns it back on.' }
+  }
+  if (sub === 'weights') {
+    const w = await weights($)
+    for (const kv of more) { const [k, v] = kv.split('='); if (DECKS.includes(k as Deck) && !isNaN(Number(v))) w[k as Deck] = Math.max(0, Number(v)) }
+    if (more.length) await $.store.set('artWeights', w)
+    return { text: `Odds: ${DECKS.map(d => `${d}=${w[d]}`).join(' ')}. Change with /lens art weights mind=4 fresh=1 goat=1 card=1` }
+  }
+  if (sub === 'stats') {
+    const p = await loadPacks($)
+    const rows = await Promise.all(['mind', 'goat', 'card'].map(async d => {
+      const st = (await $.store.get(`deal:${d}`)) as { order: number[] } | undefined
+      return `${d}: ${p[d]?.length ?? 0} (${st?.order?.length ?? p[d]?.length ?? 0} not yet shown)`
+    }))
+    return { text: `${rows.join(' · ')} · fresh: made on demand. Packs: ${$.plugin.root}/packs and ${await funDir($)}/packs` }
+  }
+  const only = DECKS.includes(sub as Deck) ? (sub as Deck) : undefined
+  const wasOff = await funOff($)
+  if (sub === 'on' || wasOff) await sh($, ['rm', '-f', `${await funDir($)}/off`])
+  lastArtAt = Date.now()
+  const c = await breakCard($, only)
+  if (!c) return { text: only ? `No ${only} cards: that pack is empty or the model did not answer.` : 'No cards available.' }
+  await addCard($, c)
+  return { text: `${wasOff ? 'Fun rotation on. ' : ''}One every 15 minutes at most; /nofun turns it off.` }
 }
 
 // ── where the time went: time per kind of work, as horizontal bars ──
@@ -800,7 +930,8 @@ const EXAMPLE: Card[] = [
       eta: '~35 min', etaBasis: 'three steps left; the suite takes ~12 min',
     },
   },
-  { id: 'exa1', kind: 'art', at: 0, art: ' ●──●──●──●──●  main\n     \\        /\n      ●──●──●    feature', caption: 'history, being written' },
+  { id: 'exa1', kind: 'art', at: 0, deck: 'mind', art: ' source ──► [encoder] ──► channel ──► [decoder] ──► dest\n                            ▲\n                          noise',
+    text: ['“The fundamental problem of communication is that of', 'reproducing at one point either exactly or approximately', 'a message selected at another point.”'], foot: ['— Claude Shannon, A Mathematical Theory of Communication (1948)'], caption: '✦ for fun · channel model' },
   { id: 'ext1', kind: 'time', at: 0, rows: [
     { label: 'testing', ms: 1_260_000, n: 6 }, { label: 'reading code', ms: 540_000, n: 31 }, { label: 'editing', ms: 300_000, n: 12 },
     { label: 'git & PRs', ms: 180_000, n: 9 }, { label: 'waiting', ms: 120_000, n: 2 },
@@ -830,6 +961,8 @@ export const register: Register = on => {
       name: 'lens',
       description: 'Watch this session: /lens guide | watch | both | off | files | example | persona <who is watching>',
     })
+    await $.command.register({ name: 'fun', description: 'Turn the fun rotation on and show one now (dotted-frame quotes, goat cards, flashcards)' })
+    await $.command.register({ name: 'nofun', description: 'Turn the fun rotation off (/fun turns it back on)' })
     const pr = await read($, promptsAtom)
     if (pr.first && !firstPrompt) firstPrompt = pr.first
     if (pr.latest && !latestPrompt) latestPrompt = pr.latest
@@ -873,6 +1006,12 @@ export const register: Register = on => {
     }
     return next(e)
   }).catch(($, e, next) => next(e))
+
+  on('command.run', { command: 'fun' }, async ($, e) => {
+    const args = String(e.args || '').trim().split(/\s+/).filter(Boolean)
+    return artCommand($, args.length ? args : ['on'])
+  })
+  on('command.run', { command: 'nofun' }, async $ => artCommand($, ['off']))
 
   on('command.run', { command: 'lens' }, async ($, e) => {
     const parts = String(e.args || '').trim().split(/\s+/)
@@ -923,14 +1062,7 @@ export const register: Register = on => {
       const ok = lastPlace?.isPlaced
       return { text: ok ? 'Overview of every session on every computer, above (maps built on request for sessions that had none).' : `The overview card was not drawn: ${lastPlace?.reason ?? 'no answer from the engine'}` }
     }
-    if (verb === 'art') {
-      lastArtAt = 0
-      const recent = eventsDigest(pending.slice(-30)) + ' ' + latestPrompt
-      const pick = ART.find(a => a.match.test(recent)) ?? ART[ART.length - 1]!
-      lastArtAt = Date.now()
-      await addCard($, { id: `a${uid()}`, kind: 'art', at: Date.now(), art: pick.art, caption: pick.caption })
-      return { text: 'Art above.' }
-    }
+    if (verb === 'art') return artCommand($, rest)
     if (verb === 'time') {
       await timeCard($)
       return { text: timeBy.size ? 'Where the time went, above.' : 'No steps timed yet in this session.' }
@@ -1320,10 +1452,27 @@ function drawCard($: any, card: Card, ui: any) {
     }
 
     if (card.kind === 'art') {
+      // The dotted frame marks the fun rotation; nothing else in lens draws one.
+      type Row = { t: string; c?: string; b?: boolean; i?: boolean; d?: boolean }
+      const rows: Row[] = []
+      if (card.title) rows.push({ t: card.title, b: true, c: card.deck === 'card' ? 'blue' : 'yellow' })
+      if (card.sub) rows.push({ t: card.sub, d: true })
+      if (card.title || card.sub) rows.push({ t: '' })
+      for (const l of card.art.split('\n')) rows.push({ t: l, c: 'cyan' })
+      if (card.stats?.length) { rows.push({ t: '' }); for (const [k, v] of card.stats) rows.push({ t: `${k.padEnd(9)} ${'▰'.repeat(v)}${'▱'.repeat(10 - v)} ${v}`, c: 'magenta' }) }
+      if (card.text?.length) { rows.push({ t: '' }); for (const l of card.text) rows.push({ t: l }) }
+      for (const l of card.foot ?? []) rows.push({ t: l, d: true, i: true })
+      const len = (x: string) => [...x].length
+      const inner = Math.min(62, Math.max(20, ...rows.map(r => len(r.t))))
+      const edge = '·' + '┈'.repeat(inner + 2) + '·'
       return (
-        <Box flexDirection="column" paddingLeft={2}>
-          <Text color="cyan">{card.art}</Text>
-          <Text dimColor italic>   ✦ decoration, not data · {card.caption}{card.id.startsWith('ex') ? '   · NOTIONAL example' : ''}</Text>
+        <Box flexDirection="column" paddingLeft={1}>
+          <Text dimColor>{edge}</Text>
+          {rows.map((r, i) => (
+            <Text key={`r${i}`}><Text dimColor>┊ </Text><Text color={r.c} bold={r.b} italic={r.i} dimColor={r.d}>{r.t + ' '.repeat(Math.max(0, inner - len(r.t)))}</Text><Text dimColor> ┊</Text></Text>
+          ))}
+          <Text dimColor>{edge}</Text>
+          <Text dimColor italic>  {card.caption}{card.id.startsWith('ex') ? ' · NOTIONAL example' : ''}</Text>
         </Box>
       )
     }

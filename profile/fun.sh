@@ -100,3 +100,13 @@ if [ "_$1" = "_" ]; then
 else
     "$@"
 fi
+
+# fun: a card in a dotted frame (quotes with tiny visualizations, goat cards, flashcards).
+# Same packs and off switch as the lens plugin in Claude Code. `fun --help`; `fun off` silences it.
+_fun_bin="$(cd "${HERE}/.." && pwd)/fun/bin"
+case ":$PATH:" in *":${_fun_bin}:"*) ;; *) export PATH="$PATH:${_fun_bin}" ;; esac
+unset _fun_bin
+# One card at most every ${FUN_EVERY:-30m} when an interactive shell starts; FUN_QUIET=1 skips it.
+if [[ $- == *i* && -z "${FUN_QUIET:-}" ]] && command -v python3 >/dev/null 2>&1; then
+    fun --at-most "${FUN_EVERY:-30m}" 2>/dev/null
+fi

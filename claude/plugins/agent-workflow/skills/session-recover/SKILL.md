@@ -62,9 +62,11 @@ EOF
 
 ## Tab names stay put
 
-iTerm2's built-in Claude Code trigger retitles every tab running `claude` to "Chat". `open` records
-each tab's name in `~/.claude/session-recover/tab-names.json` and starts `session-recover keep-names`
-in the background, which puts the recorded name back within 5 seconds whenever something changes it.
+iTerm2's built-in Claude Code trigger moves every tab running `claude` into its "workgroup", which
+renames the tab "Chat". The `claude-session` profile that `open` writes has no triggers
+(`"Triggers": []`), so the name it gives each tab stays. As a backup, `open` records each tab's name in
+`~/.claude/session-recover/tab-names.json` and starts `session-recover keep-names`, which puts the
+recorded name back within 5 seconds if anything changes it.
 
 - Name a session opened some other way: `session-recover name <session-id> "<tab name>"`.
 - One pass by hand: `session-recover keep-names --once`.
@@ -107,3 +109,13 @@ The skill is this file (dfarrel1/dots `claude/plugins/agent-workflow/skills/sess
 from `~/.bash_profile` in iTerm2 shells and logs to `~/Library/Logs/session-keeper.log`. To change any of it, tell a
 session "change session-recover: <what you want>"; it edits in a dots worktree, opens a PR, and the merged version
 is what every session and the keeper run.
+
+## Live view: session-top
+
+`session-top` is a live view of every session on every computer, like `top`: state (● working,
+○ waiting for you, ⏸ stopped at a usage limit), time since the transcript last changed, CPU and memory,
+the last 10 minutes of activity one cell per minute, and the latest reply. It refreshes every 2 s and
+reads the other computers named in `~/.claude/lens/config.json` (`"machines": ["workhorse"]`) every
+10 s with `ssh <host> session-top --json`. Enter jumps to that session's iTerm2 tab; `d` shows the last
+question and reply. It costs no model calls. The Overwatch overview (`/lens overview`) is the
+summarized snapshot; session-top is the live one.

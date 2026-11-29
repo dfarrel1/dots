@@ -183,6 +183,9 @@ ITERM_PROFILE = {
         "Name": "claude-session", "Guid": "claude-session-recover",
         "Allow Title Setting": False,   # the tab keeps the name we give it
         "Title Components": 1,          # show the session name only
+        # No triggers: iTerm2's built-in Claude Code trigger moves the tab into its "workgroup",
+        # which renames it "Chat". Without it the recorded name stays put.
+        "Triggers": [],
     }]
 }
 
@@ -331,7 +334,7 @@ def cmd_keep_names(a):
     if a.once:
         print(f"{keep_names_once(verbose=True)} tab(s) renamed")
         return
-    while True:  # iTerm2's Claude trigger retitles tabs "Chat"; put the recorded names back
+    while True:  # backup only: the profile has no triggers, so iTerm no longer retitles tabs "Chat"
         try:
             keep_names_once()
             if not a.no_overwatch:

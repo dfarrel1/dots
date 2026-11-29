@@ -41,9 +41,14 @@ failed, the slowest step and its time, the card count, and how many decisions ac
 
 ## Art and charts
 
-- **On-topic ASCII art:** small pieces (networking, git, Postgres, builds, tests, deploys, docs, the goat) appear when a
-  session starts work on that topic and as a small celebration when a mainline step completes; at most one every 15
-  minutes. `/lens art` shows one now.
+- **The fun rotation:** at most one card every 15 minutes, in a dotted `┈ ┊` frame that nothing else
+  in lens draws: real quotes with a tiny visualization of the idea (each checked against a source),
+  pieces made fresh by the model (captioned "made fresh, not a quote"), and any packs you add (goat
+  trading cards, flashcards). Chosen by odds, not order (`/lens art weights mind=4 fresh=1 goat=1
+  card=1`); each deck is dealt without repeats. `/fun` shows one now, `/nofun` turns it off.
+  Flashcards are captioned **◇ flashcard · real concept**; everything else **✦ for fun**. Cards that
+  carry information about your work say **▤ data:** and where it comes from. The same packs work in
+  any terminal through the `fun` command (`fun/README.md`).
 - **Where the time went:** horizontal bars of time spent reading code, editing, testing, git, network work, running
   commands, waiting and subagents, shown with each work map and with `/lens time`.
 
