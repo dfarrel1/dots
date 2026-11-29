@@ -62,6 +62,63 @@ out="$(cd "$R" && worktree-reap --apply --yes 2>&1)"
 check "worktree-reap: --apply reaps merged"         test ! -d "$R/.claude/worktrees/done"
 check "worktree-reap: --apply keeps the dirty one"  test -f "$R/.claude/worktrees/wip/f"
 
+# No remote trunk ref: merge state is unknown, which must never read as merged.
+R="$T/reap-noremote"; git init -q "$R"; git -C "$R" commit -q --allow-empty -m init
+git -C "$R" worktree add -q -b track/x "$T/reap-noremote-wt" 2>/dev/null
+echo hi > "$T/reap-noremote-wt/f"; git -C "$T/reap-noremote-wt" add f; git -C "$T/reap-noremote-wt" commit -q -m unpushed
+out="$(cd "$R" && worktree-reap --apply --yes 2>&1)"
+check "worktree-reap: no remote trunk, not REAP"     bash -c "! grep -qE '^REAP +track/x' <<< '$out'"
+check "worktree-reap: no remote trunk, dir kept"     test -f "$T/reap-noremote-wt/f"
+check "worktree-reap: no remote trunk, branch kept"  git -C "$R" show-ref --verify --quiet refs/heads/track/x
+out="$(cd "$R" && worktree-reap --apply --yes --idle-days 1 2>&1)"
+check "worktree-reap: no remote, idle, still kept"   test -f "$T/reap-noremote-wt/f"
+
+# An old branch with uncommitted work, and every commit failing (broken signing).
+R="$T/reap-snap"; newrepo "$R"; W="$T/reap-snap-wt"
+git -C "$R" worktree add -q -b track/y "$W" origin/main 2>/dev/null
+echo work > "$W/g"; git -C "$W" add g
+GIT_AUTHOR_DATE=2026-01-01T00:00:00 GIT_COMMITTER_DATE=2026-01-01T00:00:00 git -C "$W" commit -q -m old
+echo "uncommitted precious edit" > "$W/precious.txt"
+git config --global commit.gpgsign true; git config --global user.signingkey DEADBEEFNOTAKEY
+out="$(cd "$R" && worktree-reap --apply --yes --idle-days 1 2>&1)"
+check "worktree-reap: untracked file is HOLD"        grep -qE '^HOLD +track/y .*untracked' <<< "$out"
+check "worktree-reap: untracked file survives"       test -f "$W/precious.txt"
+check "worktree-reap: never says preserved on hold"  bash -c "! grep -q 'REAPED *track/y' <<< '$out'"
+rm "$W/precious.txt"; echo "edited tracked file" > "$W/g"
+out="$(cd "$R" && worktree-reap --idle-days 1 2>&1)"
+check "worktree-reap: fresh edit on old branch idle 0" grep -qE '^HOLD +track/y .*idle 0d' <<< "$out"
+touch -t 202601010000 "$W/g"
+out="$(cd "$R" && worktree-reap --apply --yes --idle-days 1 2>&1)"
+snap="$(git -C "$R" for-each-ref --format='%(refname)' 'refs/reap-snapshots/track/y/')"
+check "worktree-reap: dirty edit saved to a local ref" test -n "$snap"
+check "worktree-reap: snapshot holds the edit"       test "$(git -C "$R" show "$snap:g" 2>/dev/null)" = "edited tracked file"
+check "worktree-reap: edit never pushed"             test "$(git -C "$R.origin.git" show track/y:g 2>/dev/null)" = work
+check "worktree-reap: no commit made (hooks intact)" test "$(git -C "$R.origin.git" rev-list --count track/y 2>/dev/null)" = 2
+check "worktree-reap: snapshot path reported"        grep -q "saved locally at refs/reap-snapshots/track/y/" <<< "$out"
+git config --global --unset commit.gpgsign; git config --global --unset user.signingkey
+
+# Gitignored files exist nowhere else; a merged worktree carrying them is held.
+R="$T/reap-ign"; newrepo "$R"
+printf '.env\n' > "$R/.gitignore"; git -C "$R" add .gitignore; git -C "$R" commit -q -m ign; git -C "$R" push -q origin main; git -C "$R" fetch -q origin
+git -C "$R" worktree add -q "$R/.claude/worktrees/m" -b track/m origin/main 2>/dev/null
+echo SECRET=1 > "$R/.claude/worktrees/m/.env"
+out="$(cd "$R" && worktree-reap --apply --yes 2>&1)"
+check "worktree-reap: gitignored file is HOLD"       grep -qE '^HOLD +track/m .*gitignored' <<< "$out"
+check "worktree-reap: gitignored file survives"      test -f "$R/.claude/worktrees/m/.env"
+out="$(cd "$R" && worktree-reap --apply --yes --allow-ignored 2>&1)"
+check "worktree-reap: --allow-ignored reaps it"      test ! -d "$R/.claude/worktrees/m"
+
+# A removal git refuses (a locked worktree) is reported; no rm -rf fallback.
+git -C "$R" worktree add -q "$R/.claude/worktrees/l" -b track/l origin/main 2>/dev/null
+echo keep > "$R/.claude/worktrees/l/inside-locked"; git -C "$R/.claude/worktrees/l" add inside-locked
+GIT_AUTHOR_DATE=2026-01-01T00:00:00 GIT_COMMITTER_DATE=2026-01-01T00:00:00 git -C "$R/.claude/worktrees/l" commit -q -m old
+git -C "$R" push -q origin track/l; git -C "$R" fetch -q origin
+git -C "$R" worktree lock "$R/.claude/worktrees/l"
+out="$(cd "$R" && worktree-reap --apply --yes --idle-days 1 2>&1)"
+check "worktree-reap: locked worktree not deleted"   test -f "$R/.claude/worktrees/l/inside-locked"
+check "worktree-reap: removal failure reported"      grep -q 'FAILED' <<< "$out"
+check "worktree-reap: branch kept on failed removal" git -C "$R" show-ref --verify --quiet refs/heads/track/l
+
 # --- closeout-check --------------------------------------------------------
 R="$T/close"; newrepo "$R"
 out="$(cd "$R" && PATH="$HERE/bin:/usr/bin:/bin" closeout-check 2>&1)"; rc=$?
@@ -95,8 +152,38 @@ git -C "$R" checkout -q -b feature 2>/dev/null
 check "dispatch: no marker, branch switch allowed"  test "$(git -C "$R" branch --show-current)" = feature
 git -C "$R" checkout -q main
 mkdir -p "$R/.claude"; printf 'version: 1\n' > "$R/.claude/agent-workflow.yaml"
-git -C "$R" checkout -q -b feature2 2>/dev/null
-check "dispatch: marker, master HEAD reverted"      test "$(git -C "$R" branch --show-current)" = main
+out="$(git -C "$R" checkout -q -b feature2 2>&1)"
+check "dispatch: marker, checkout warns"            grep -q 'master-guard: warning' <<< "$out"
+check "dispatch: marker, HEAD not moved by default" test "$(git -C "$R" branch --show-current)" = feature2
+git -C "$R" checkout -q main 2>/dev/null
+# Edits carried across a checkout survive (default warn mode).
+echo original > "$R/file.txt"; git -C "$R" add file.txt; git -C "$R" commit -q -m file
+echo "uncommitted edits" > "$R/file.txt"; echo staged > "$R/new.txt"; git -C "$R" add new.txt
+git -C "$R" checkout -q -b experiment 2>/dev/null
+check "dispatch: uncommitted edit survives"         test "$(cat "$R/file.txt")" = "uncommitted edits"
+check "dispatch: staged new file survives"          test -n "$(git -C "$R" diff --cached --name-only -- new.txt)"
+check "dispatch: pre-commit still refuses off trunk" bash -c "! git -C '$R' commit -q -m nope 2>/dev/null"
+# Opt-in revert: never with a dirty tree.
+printf 'version: 1\nmaster_guard: revert\n' > "$R/.claude/agent-workflow.yaml"
+git -C "$R" checkout -q main 2>/dev/null; git -C "$R" checkout -q -b experiment2 2>/dev/null
+check "dispatch: revert mode, dirty tree not moved" test "$(git -C "$R" branch --show-current)" = experiment2
+check "dispatch: revert mode, edits survive"        test "$(cat "$R/file.txt")" = "uncommitted edits"
+git -C "$R" checkout -q main 2>/dev/null; git -C "$R" commit -q -am "edits" 2>/dev/null
+printf '.claude/worktrees/\n' >> "$R/.git/info/exclude"
+git -C "$R" add .claude/agent-workflow.yaml; git -C "$R" commit -q -m marker 2>/dev/null
+git -C "$R" checkout -q -b feature-rev 2>/dev/null
+check "dispatch: revert mode, clean tree switched back" test "$(git -C "$R" branch --show-current)" = main
+check "dispatch: revert mode, branch kept"          git -C "$R" show-ref --verify --quiet refs/heads/feature-rev
+# A rebase in the master worktree is left alone.
+git -C "$R" push -q origin main 2>/dev/null
+git -C "$R" branch -q upstream-work main
+git -C "$R" worktree add -q "$T/hooks-up" upstream-work 2>/dev/null
+echo up > "$T/hooks-up/up.txt"; git -C "$T/hooks-up" add up.txt; git -C "$T/hooks-up" commit -q -m up
+echo local > "$R/local.txt"; git -C "$R" add local.txt; git -C "$R" commit -q -m local
+git -C "$R" rebase -q upstream-work >/dev/null 2>&1
+check "dispatch: rebase in master completes on main" test "$(git -C "$R" branch --show-current)" = main
+check "dispatch: rebase result has both commits"    test -f "$R/up.txt" -a -f "$R/local.txt"
+printf 'version: 1\n' > "$R/.claude/agent-workflow.yaml"
 git -C "$R" worktree add -q "$R/.claude/worktrees/t1" -b track/t1 2>/dev/null
 check "dispatch: linked worktree unaffected"        test "$(git -C "$R/.claude/worktrees/t1" branch --show-current)" = track/t1
 out="$(git -C "$R/.claude/worktrees/t1" commit --allow-empty -m 'no trailer' 2>&1)"

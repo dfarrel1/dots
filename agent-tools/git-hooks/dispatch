@@ -6,9 +6,15 @@
 #
 #   1. In a repo that carries .claude/agent-workflow.yaml (and whose
 #      master_readonly is not false), the master-worktree checks:
-#        post-checkout  master HEAD must stay on the trunk; a branch checkout in
-#                       the master worktree is reverted (HEAD and working tree)
+#        post-checkout  WARN when the master worktree leaves the trunk. It never
+#                       changes HEAD, the index or the working tree by default.
+#                       With master_guard: revert (marker) or
+#                       AGENT_MASTER_GUARD=revert, it switches back with a plain
+#                       `git checkout <trunk>`, and only when the tree is clean
+#                       and HEAD is on a branch.
 #        pre-commit     refuse a commit in the master worktree off the trunk
+#      Both are skipped while a rebase, bisect, merge, cherry-pick or revert is
+#      in progress (they move HEAD on purpose).
 #        commit-msg     on track/<name> in a linked worktree, WARN when the
 #                       message lacks [track: <name>] (never blocks)
 #      Skipped when the repo's own .git/hooks/<name> already carries them.
@@ -47,17 +53,33 @@ own_checks() {
   abs_git="$(cd "$(git rev-parse --git-dir)" && pwd)"
   trunk="$("$AWC" trunk main)"
   if [ "$abs_git" = "$common" ]; then                       # master worktree
+    # A rebase, bisect, merge, cherry-pick or revert moves HEAD on purpose
+    # (often detached). Never interfere with one in progress.
+    if [ -d "$abs_git/rebase-merge" ] || [ -d "$abs_git/rebase-apply" ] || [ -f "$abs_git/BISECT_LOG" ] \
+       || [ -f "$abs_git/MERGE_HEAD" ] || [ -f "$abs_git/CHERRY_PICK_HEAD" ] || [ -f "$abs_git/REVERT_HEAD" ]; then
+      return 0
+    fi
     target="$(git symbolic-ref --quiet HEAD || true)"
     case "$name" in
       post-checkout)
         [ "${3:-1}" = "1" ] || return 0                     # file checkout: HEAD did not move
         if [ "$target" != "refs/heads/$trunk" ]; then
-          git symbolic-ref HEAD "refs/heads/$trunk"
-          git read-tree -u --reset HEAD
-          echo >&2 "master-guard: the master worktree stays on $trunk; reverted HEAD and working tree."
-          echo >&2 "  use: claude-session <name>   or   git worktree add $("$AWC" worktrees_dir .claude/worktrees)/<name> -b track/<name>"
-          command -v work >/dev/null 2>&1 && work bus warn "master-guard fired: refused checkout to ${target#refs/heads/}" >/dev/null 2>&1
-          return 1
+          local mode where hint
+          mode="${AGENT_MASTER_GUARD:-$("$AWC" master_guard warn)}"
+          where="${target#refs/heads/}"; where="${where:-a detached HEAD}"
+          hint="  use: claude-session <name>   or   git worktree add $("$AWC" worktrees_dir .claude/worktrees)/<name> -b track/<name>"
+          if [ "$mode" = "revert" ] && [ -n "$target" ] && [ -z "$(git status --porcelain 2>/dev/null)" ] \
+             && git checkout -q "$trunk" 2>/dev/null; then
+            echo >&2 "master-guard: the master worktree stays on $trunk; switched back from $where (your branch is untouched)."
+            echo >&2 "$hint"
+            command -v work >/dev/null 2>&1 && work bus warn "master-guard switched the master worktree back from $where" >/dev/null 2>&1
+            return 1
+          fi
+          echo >&2 "master-guard: warning — the master worktree is now on $where, not $trunk. Commits here are refused."
+          echo >&2 "  return with: git checkout $trunk   (your uncommitted changes were not touched)"
+          echo >&2 "$hint"
+          command -v work >/dev/null 2>&1 && work bus warn "master worktree left $trunk for $where" >/dev/null 2>&1
+          return 0
         fi ;;
       pre-commit)
         if [ "$target" != "refs/heads/$trunk" ]; then

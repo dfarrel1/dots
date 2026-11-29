@@ -5,9 +5,14 @@ pointing at `hooks/` (`install-global --apply`), every git operation in every
 repo runs `dispatch`, which:
 
 1. in a repo carrying `.claude/agent-workflow.yaml` (and `master_readonly` not
-   `false`), keeps the master worktree on the trunk (`post-checkout` reverts a
-   branch checkout there, `pre-commit` refuses a commit off the trunk) and warns
-   on a `track/<name>` commit without `[track: <name>]` (`commit-msg`);
+   `false`), keeps the master worktree on the trunk: `pre-commit` refuses a
+   commit there off the trunk, and `post-checkout` warns when a checkout leaves
+   the trunk. `post-checkout` never touches HEAD, the index or the working
+   tree unless the marker sets `master_guard: revert` (or
+   `AGENT_MASTER_GUARD=revert`); then it runs a plain `git checkout <trunk>`,
+   only when the tree is clean and HEAD is on a branch. Both checks stand aside
+   while a rebase, bisect, merge, cherry-pick or revert is in progress. It also
+   warns on a `track/<name>` commit without `[track: <name>]` (`commit-msg`);
 2. always runs the repo's own `<common git dir>/hooks/<name>` with the same
    arguments and stdin, so pre-commit frameworks, LFS and hand-written hooks
    keep working under a global hooks path.

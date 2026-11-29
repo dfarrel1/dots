@@ -235,6 +235,15 @@ type unreadableItem struct {
 // Reset on every load() so test isolation holds.
 var unreadableItems = map[string][]unreadableItem{}
 
+// loadedItemKeys records every "sub/<file stem>" that load() read and
+// accepted. syncSubdir's orphan GC deletes only files in this set: a file
+// that this process never read (written by a concurrent process after
+// load, or never loaded because save() ran without a load) is not an
+// orphan and is never removed.
+//
+// Reset on every load() so test isolation holds.
+var loadedItemKeys = map[string]struct{}{}
+
 // marshalItem produces the canonical yaml bytes for an item using the
 // 2-space-indent encoder. Used at load time (to snapshot the form each
 // loaded item would take on re-emission) and at write time (to compare
@@ -317,7 +326,13 @@ func itemFilename(name string) (string, error) {
 // readItemsAs globs trackerDir/sub and unmarshals each yaml file into a
 // fresh T. Returns the slice sorted by filename for stable ordering.
 // Files starting with "_" (e.g. _schema_version) are skipped.
-func readItemsAs[T any](sub string) ([]T, error) {
+//
+// keyOf returns the record's own key (its name: or id:). A record whose key
+// is empty or differs from its file name is treated like an unparseable
+// file: skipped for reads, and recorded so save() refuses. Records are
+// written to <key>.yaml, so saving such a record would write it under a
+// different file and garbage-collect the one it came from.
+func readItemsAs[T any](sub string, keyOf func(T) string) ([]T, error) {
 	dir, err := trackerDir()
 	if err != nil {
 		return nil, err
@@ -360,12 +375,24 @@ func readItemsAs[T any](sub string) ([]T, error) {
 			unreadableItems[sub] = append(unreadableItems[sub], unreadableItem{path: fp, err: err})
 			continue
 		}
+		stem := strings.TrimSuffix(e.Name(), ".yaml")
+		if key := keyOf(item); key != stem {
+			var kerr error
+			if key == "" {
+				kerr = fmt.Errorf("record has no name (expected %q, the file name); add it", stem)
+			} else {
+				kerr = fmt.Errorf("record name %q does not match its file name %q; make them agree (edit the name or rename the file)", key, stem)
+			}
+			fmt.Fprintf(os.Stderr, "  warning: skipping %s: %v\n", fp, kerr)
+			unreadableItems[sub] = append(unreadableItems[sub], unreadableItem{path: fp, err: kerr})
+			continue
+		}
+		loadedItemKeys[sub+"/"+stem] = struct{}{}
 		// Snapshot the canonical (encoder-2-space) form of the item as it
 		// appeared on load. writeItem compares against this to leave the
 		// on-disk bytes alone when the in-memory item is unchanged.
 		if canon, mErr := marshalItem(item); mErr == nil {
-			name := strings.TrimSuffix(e.Name(), ".yaml")
-			loadedItemCanonical[sub+"/"+name] = canon
+			loadedItemCanonical[sub+"/"+stem] = canon
 		}
 		out = append(out, item)
 	}
@@ -405,7 +432,40 @@ func writeItem(sub, name string, item any) error {
 	if existing, err := os.ReadFile(fp); err == nil && bytesEqual(existing, out) {
 		return nil // unchanged — skip the write so file mtime + git see no churn
 	}
-	return os.WriteFile(fp, out, 0o644)
+	return writeFileAtomic(fp, out, 0o644)
+}
+
+// writeFileAtomic writes data to a temp file in the same directory and
+// renames it over path, so a reader or a crash never sees a half-written
+// record.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
 }
 
 // deleteItem removes trackerDir/sub/<name>.yaml. No-op if missing.
@@ -538,6 +598,7 @@ func load() (*Tracker, string, error) {
 	// short-lived (one load per process), so the reset is free.
 	loadedItemCanonical = map[string][]byte{}
 	unreadableItems = map[string][]unreadableItem{}
+	loadedItemKeys = map[string]struct{}{}
 
 	dir, err := trackerDir()
 	if err != nil {
@@ -564,32 +625,32 @@ func load() (*Tracker, string, error) {
 		}
 	}
 
-	if tracks, err := readItemsAs[Track](subdirTracks); err == nil {
+	if tracks, err := readItemsAs[Track](subdirTracks, func(it Track) string { return it.Name }); err == nil {
 		t.Tracks = tracks
 	} else {
 		return nil, dir, err
 	}
-	if completed, err := readItemsAs[Completed](subdirRecentlyCompleted); err == nil {
+	if completed, err := readItemsAs[Completed](subdirRecentlyCompleted, func(it Completed) string { return it.Name }); err == nil {
 		t.RecentlyCompleted = completed
 	} else {
 		return nil, dir, err
 	}
-	if queued, err := readItemsAs[QueuedItem](subdirQueued); err == nil {
+	if queued, err := readItemsAs[QueuedItem](subdirQueued, func(it QueuedItem) string { return it.Name }); err == nil {
 		t.Queued = queued
 	} else {
 		return nil, dir, err
 	}
-	if clusters, err := readItemsAs[Cluster](subdirClusters); err == nil {
+	if clusters, err := readItemsAs[Cluster](subdirClusters, func(it Cluster) string { return it.Name }); err == nil {
 		t.Clusters = clusters
 	} else {
 		return nil, dir, err
 	}
-	if claims, err := readItemsAs[FileClaim](subdirFileClaims); err == nil {
+	if claims, err := readItemsAs[FileClaim](subdirFileClaims, fileClaimKey); err == nil {
 		t.FileClaims = claims
 	} else {
 		return nil, dir, err
 	}
-	if decisions, err := readItemsAs[PendingDecision](subdirPendingDecisions); err == nil {
+	if decisions, err := readItemsAs[PendingDecision](subdirPendingDecisions, func(it PendingDecision) string { return it.ID }); err == nil {
 		t.PendingDecisions = decisions
 	} else {
 		return nil, dir, err
@@ -624,7 +685,9 @@ func errUnreadableItems() error {
 	b.WriteString("in-memory set and any on-disk .yaml that set does not name is garbage-\n")
 	b.WriteString("collected as an orphan — so a file skipped at read time is removed at\n")
 	b.WriteString("write time. An active track has been lost to exactly this before.\n\n")
-	b.WriteString("Fix the file(s) and re-run. The usual cause is a DUPLICATE KEY (yaml\n")
+	b.WriteString("Fix the file(s) and re-run. A record whose name: is missing or differs\n")
+	b.WriteString("from its file name is refused the same way: set name: to the file name.\n")
+	b.WriteString("For a parse error the usual cause is a DUPLICATE KEY (yaml\n")
 	b.WriteString("rejects a mapping key defined twice) — often a second `notes:` added by\n")
 	b.WriteString("a handoff on top of an original. Merge the values into one key rather\n")
 	b.WriteString("than deleting either.\n\n")
@@ -658,7 +721,7 @@ func save(t *Tracker, _ string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(
+	if err := writeFileAtomic(
 		filepath.Join(dir, schemaVersionFile),
 		[]byte(fmt.Sprintf("%d\n", currentSchemaVersion)),
 		0o644,
@@ -689,14 +752,18 @@ func save(t *Tracker, _ string) error {
 }
 
 // syncSubdir writes each item under sub/ using nameOf(item) as the filename
-// stem, then removes any pre-existing .yaml file in sub/ that isn't named
-// by some item in the slice. Both halves are skip-on-no-change.
+// stem, then removes a .yaml file in sub/ only when load() read it and no
+// item in the slice names it any more (the item was released or deleted in
+// this process). Files this process never read are left alone. Both halves
+// are skip-on-no-change.
 func syncSubdir[T any](sub string, items []T, nameOf func(T) string) error {
 	wanted := map[string]struct{}{}
 	for _, it := range items {
 		n := nameOf(it)
 		if n == "" {
-			continue
+			// Refuse rather than drop: an item with no key has no file to
+			// live in, and silently skipping it loses the record.
+			return fmt.Errorf("refusing to write %s: a record has an empty name", sub)
 		}
 		if err := writeItem(sub, n, it); err != nil {
 			return err
@@ -728,6 +795,9 @@ func syncSubdir[T any](sub string, items []T, nameOf func(T) string) error {
 		name := strings.TrimSuffix(e.Name(), ".yaml")
 		if _, skip := protected[name]; skip {
 			continue
+		}
+		if _, loaded := loadedItemKeys[sub+"/"+name]; !loaded {
+			continue // never read by this process: not ours to delete
 		}
 		if _, keep := wanted[name]; !keep {
 			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
