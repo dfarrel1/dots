@@ -582,8 +582,27 @@ async function busMaps($: any): Promise<(SessionMap & { host: string })[]> {
 
 const OVERVIEW_SYSTEM = `You summarise all of one person's coding-agent sessions across their computers.
 From the work maps (each: computer, session, mainline/offshoots/sidequests with states, ETA, last activity) and the
-count of decisions waiting on the operator, write 3-5 short plain lines: what is moving, what is stuck or idle with
-work unfinished, what needs the operator, and anything that looks duplicated across sessions. Name sessions. No preamble.`
+count of decisions waiting on the operator, reply with JSON only:
+{"needs": [...], "moving": [...], "stuck": [...], "dupes": [...]}
+Each list holds at most 4 items {"session": "<session name as given>", "what": "<at most 8 plain words>"}:
+needs = waiting on the operator's decision or approval; moving = actively progressing; stuck = idle or blocked with work
+unfinished (say on what); dupes = the same work in two sessions (session = both names joined by " + ").
+Most important first. Empty lists are fine. No other text.`
+type Digest = Record<'needs' | 'moving' | 'stuck' | 'dupes', { session: string; what: string }[]>
+const DIGEST_LABEL: Record<keyof Digest, string> = { needs: 'Needs you', moving: 'Moving', stuck: 'Stuck', dupes: 'Duplicated' }
+function parseDigest(text: string): Digest | null {
+  try {
+    const o = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))
+    const out = {} as Digest
+    for (const k of Object.keys(DIGEST_LABEL) as (keyof Digest)[]) {
+      out[k] = (Array.isArray(o[k]) ? o[k] : []).slice(0, 4).map((x: any) => ({ session: clip(String(x?.session ?? ''), 40), what: clip(String(x?.what ?? ''), 60) }))
+    }
+    return out
+  } catch { return null }
+}
+// the same digest as markdown, for the overview card
+const digestText = (d: Digest) => (Object.keys(DIGEST_LABEL) as (keyof Digest)[])
+  .filter(k => d[k].length).map(k => `- **${DIGEST_LABEL[k]}:** ${d[k].map(x => `\`${x.session}\` ${x.what}`).join('; ')}`).join('\n')
 
 // On request, build a map for every live session on this computer that has none, from the tail of its transcript.
 async function fillMissingMaps($: any) {
@@ -661,10 +680,19 @@ async function buildOverview($: any, fill: boolean, skipIfUnchanged = false) {
   const asks = (await read($, asksAtom)).length
   const inputs = overviewInputs(asks, sessions)
   if (skipIfUnchanged && lastOverviewResult && inputs === lastOverviewInputs) return lastOverviewResult
+  // the file carries the fingerprint of its inputs, so any session can tell nothing changed and skip the model call
+  const file = asksDir.replace(/\/asks$/, '/overview.json')
+  if (skipIfUnchanged) {
+    try {
+      const prev = JSON.parse(await $.fs.read(file))
+      if (prev.inputs === inputs && prev.summary) { await sh($, ['touch', file]); return { sessions, asks, summary: prev.summary } }
+    } catch {}
+  }
   const res = await $.model.complete({ model: NARRATOR_MODEL, system: OVERVIEW_SYSTEM, prompt: JSON.stringify({ asks, sessions: sessions.map(m => ({ computer: m.host, session: m.session, idleMin: Math.round((Date.now() - m.lastActive) / 60000), eta: m.eta, mainline: m.mainline, offshoots: m.offshoots, sidequests: m.sidequests })) }).slice(0, 30000), maxTokens: 500, timeoutMs: 45_000 })
   tally(res)
-  const summary = res.isAnswered ? res.text.trim() : ''
-  try { await $.fs.write(asksDir.replace(/\/asks$/, '/overview.json'), JSON.stringify({ at: Date.now(), asks, summary, sessions })) } catch {}
+  const digest = res.isAnswered ? parseDigest(res.text) : null
+  const summary = digest ? digestText(digest) : ''
+  if (summary) try { await $.fs.write(file, JSON.stringify({ at: Date.now(), asks, summary, digest, inputs, sessions })) } catch {}
   if (summary) { lastOverviewInputs = inputs; lastOverviewResult = { sessions, asks, summary } }
   return { sessions, asks, summary }
 }
@@ -673,7 +701,19 @@ async function overviewCard($: any) {
   const o = await buildOverview($, true)
   await addCard($, { id: `o${uid()}`, kind: 'overview', at: Date.now(), ...o })
 }
-let lastOverviewFile = 0
+async function overviewDue($: any): Promise<boolean> {
+  if (!asksDir) await initQueue($)
+  const dir = asksDir.replace(/\/asks$/, '')
+  const age = async (f: string) => {
+    const r = await sh($, ['sh', '-c', `[ -f "${f}" ] && echo $(( $(date +%s) - $(stat -f %m "${f}" 2>/dev/null || stat -c %Y "${f}") ))`])
+    const n = parseInt(r.stdout.trim(), 10)
+    return isNaN(n) ? Infinity : n
+  }
+  if ((await age(`${dir}/overview.json`)) < 15 * 60) return false
+  if ((await age(`${dir}/overview.lock`)) < 3 * 60) return false
+  await $.fs.write(`${dir}/overview.lock`, String(Date.now()))
+  return true
+}
 
 const ACTIVE_MS = 30 * 60_000
 const unfinished = (m: WorkMap) => [...m.mainline, ...m.offshoots, ...m.sidequests].some(i => i.state !== 'done')
@@ -1044,11 +1084,12 @@ export const register: Register = on => {
     })
     $.clock.every(60_000, () => {
       void (async () => {
+        // keep the live view's summary fresh from whichever session gets there first: one small model call per
+        // 15 minutes across all sessions on this computer (file age + a 3-minute lock), none when nothing changed
+        if (await overviewDue($)) await buildOverview($, false, true)
         if (((await $.store.get('notifier')) as string | undefined) !== me.sessionId) return
         if (Date.now() - lastFleet >= 30 * 60_000) { lastFleet = Date.now(); await fleetCard($, false) }
         if (Date.now() - lastInactive >= 60 * 60_000) { lastInactive = Date.now(); await fleetCard($, true) }
-        // keep the live view's summary fresh: at most one small model call every 15 minutes, none when nothing changed
-        if (Date.now() - lastOverviewFile >= 15 * 60_000) { lastOverviewFile = Date.now(); await buildOverview($, false, true) }
       })()
     })
     $.clock.every(1000, () => {
