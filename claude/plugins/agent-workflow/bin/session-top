@@ -25,7 +25,7 @@ NAMES = os.path.join(HOME, ".claude", "session-recover", "tab-names.json")
 LENS_CONFIG = os.path.join(HOME, ".claude", "lens", "config.json")
 SELF = os.path.abspath(__file__)
 REMOTE_CMD = "python3 ~/src/github.com/dfarrel1/dots/claude/plugins/agent-workflow/bin/session-top --json"
-LIMIT_RE = re.compile(r"usage limit|limit reached|rate limit|out of (extra )?usage|resets? (at|on) ", re.I)
+LIMIT_RE = re.compile(r"usage limit|limit reached|rate limit|hit your (weekly |daily |session )?limit|out of (extra )?usage|resets? (at|on) ", re.I)
 IDLE_FOLD_S = 2 * 3600
 
 
