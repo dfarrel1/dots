@@ -424,6 +424,19 @@ async function readJsonDir($: any, dir: string): Promise<any[]> {
   }
   return out
 }
+// Re-show an open ask as the newest card in this session's stream, so it is the last thing on screen.
+// n counts open asks oldest first. The card keeps the ask id, so answering it answers the ask.
+async function showAsk($: any, n: string): Promise<{ text: string }> {
+  await refreshAsks($)
+  const open = (await read($, asksAtom)).filter(a => a.status === 'open').sort((a, b) => a.at - b.at)
+  if (!open.length) return { text: 'Nothing needs you right now.' }
+  const i = Math.max(1, Math.min(open.length, parseInt(n, 10) || 1)) - 1
+  const a = open[i]!
+  await addCard($, { id: `d${uid()}`, kind: 'decision', at: Date.now(), cls: a.cls, title: a.title, why: a.why,
+    options: a.options, ifSilent: a.ifSilent, askId: a.id })
+  const more = open.length > 1 ? ` ${open.length - 1} more: /needs ${i + 2 <= open.length ? i + 2 : 1}.` : ''
+  return { text: `Shown above: ask ${i + 1} of ${open.length}, from ${a.session} on ${a.machine}.${more}` }
+}
 async function loadAsks($: any): Promise<Ask[]> {
   if (!asksDir) await initQueue($)
   return (await readJsonDir($, asksDir)).filter(a => a && a.id)
@@ -1015,6 +1028,7 @@ export const register: Register = on => {
     })
     await $.command.register({ name: 'fun', description: 'Turn the fun rotation on and show one now (dotted-frame quotes, goat cards, flashcards)' })
     await $.command.register({ name: 'nofun', description: 'Turn the fun rotation off (/fun turns it back on)' })
+    await $.command.register({ name: 'needs', description: 'Show what needs you as the newest card (oldest open ask first; /needs 2 for the next)' })
     const pr = await read($, promptsAtom)
     if (pr.first && !firstPrompt) firstPrompt = pr.first
     if (pr.latest && !latestPrompt) latestPrompt = pr.latest
@@ -1066,6 +1080,7 @@ export const register: Register = on => {
     return artCommand($, args.length ? args : ['on'])
   })
   on('command.run', { command: 'nofun' }, async $ => artCommand($, ['off']))
+  on('command.run', { command: 'needs' }, async ($, e) => showAsk($, String(e.args || '').trim().split(/\s+/)[0] || '1'))
 
   on('command.run', { command: 'lens' }, async ($, e) => {
     const parts = String(e.args || '').trim().split(/\s+/)
@@ -1129,6 +1144,7 @@ export const register: Register = on => {
       await addCard($, { id: `m${uid()}`, kind: 'map', at: Date.now(), map: m })
       return { text: 'Work map shown above.' }
     }
+    if (verb === 'ask') return showAsk($, rest[0] || '1')
     if (verb === 'asks') {
       if (!asksDir) await initQueue($)
       await $.store.set('notifier', me.sessionId)
@@ -1375,7 +1391,7 @@ export const register: Register = on => {
         <Text dimColor>{mode} ┊ </Text>
         {steps.n ? <Text><Text dimColor>{steps.n} steps{steps.failed ? '' : ' ┊ '}</Text>{steps.failed ? <Text color="red">, {steps.failed} failed</Text> : null}<Text dimColor>{steps.failed ? ' ┊ ' : ''}slowest: {clip(slowLabel || 'step', 28)} {dur(slowest.ms)} ┊ </Text></Text> : null}
         <Text dimColor>{n} cards ┊ </Text>
-        {asks ? <Text color="yellow" bold>★ {asks} need{asks === 1 ? 's' : ''} you</Text> : <Text dimColor>nothing needs you</Text>}
+        {asks ? <Text><Text color="yellow" bold>★ {asks} need{asks === 1 ? 's' : ''} you</Text><Text dimColor> · /needs shows it</Text></Text> : <Text dimColor>nothing needs you</Text>}
       </Box>
     )
   })
