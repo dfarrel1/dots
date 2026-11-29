@@ -127,12 +127,14 @@ def snapshot():
         wt = re.search(r"/\.claude/worktrees/([^/]+)", d.get("cwd") or "")
         label = names.get(sid) or (nm if d.get("nameSource") == "user" or not re.match(r"^[a-z0-9-]+-[0-9a-f]{2}$", nm) else "") \
             or (wt.group(1) if wt else "") or (info['lastPrompt'][:60] or os.path.basename(d.get('cwd') or '?'))
-        # working: the registry says busy/shell, or the transcript changed in the last 90 s (background jobs)
+        # working: the registry says busy/shell, or it is writing and spoke in the last 10 minutes (background jobs)
         st = d.get("status")
-        state = "busy" if st in ("busy", "shell") or time.time() - active < 90 else "ask" if st == "waiting" else "idle"
+        spoke = info.get("spoke") or active
+        # a touched file alone is not work (hooks append to idle transcripts): it counts only if the session spoke recently
+        recent_write = time.time() - active < 90 and time.time() - spoke < 600
+        state = "busy" if st in ("busy", "shell") or recent_write else "ask" if st == "waiting" else "idle"
         if st not in ("busy", "shell") and LIMIT_RE.search(info["lastSaid"][-400:]):
             state = "limit"
-        spoke = info.get("spoke") or active
         cpu, rss = stats.get(str(pid), (0.0, 0))
         rows.append({**info, "sessionId": sid, "machine": me, "session": label, "state": state, "pid": pid,
                      "active": active, "spoke": spoke, "named": bool(names.get(sid) or d.get("nameSource") == "user"), "cpu": cpu, "rss": rss, "cwd": d.get("cwd", "")})
