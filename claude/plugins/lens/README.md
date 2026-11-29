@@ -39,6 +39,14 @@ failed, the slowest step and its time, the card count, and how many decisions ac
 ◉ lens guide ┊ 34 steps, 2 failed ┊ slowest: npm test 2m45s ┊ 7 cards ┊ ★ 2 need you
 ```
 
+## Art and charts
+
+- **On-topic ASCII art:** small pieces (networking, git, Postgres, builds, tests, deploys, docs, the goat) appear when a
+  session starts work on that topic and as a small celebration when a mainline step completes; at most one every 15
+  minutes. `/lens art` shows one now.
+- **Where the time went:** horizontal bars of time spent reading code, editing, testing, git, network work, running
+  commands, waiting and subagents, shown with each work map and with `/lens time`.
+
 ## Work maps
 
 Every 10 minutes or 8 cards, a **work map** of the session: the mainline steps (✓ done, ● active, ○ to do, ✗ blocked),

@@ -268,8 +268,15 @@ async function narrate($: any) {
       await addCard($, { id: decId, kind: 'decision', at: Date.now(), cls, title: clip(dz.title, 120), why: clip(String(dz.why ?? ''), 220), options: opts, ifSilent: clip(String(dz.if_silent ?? ''), 160), askId })
     }
     cardsSinceMap += 1
+    const before = lastMap
     const m = await updateMap($)
-    if (m) await addCard($, { id: `m${++seq}`, kind: 'map', at: Date.now(), map: m })
+    if (m) {
+      await addCard($, { id: `m${++seq}`, kind: 'map', at: Date.now(), map: m })
+      await timeCard($)
+      const newlyDone = m.mainline.find(i => i.state === 'done' && before && before.mainline.some(b => b.name === i.name && b.state !== 'done'))
+      if (newlyDone) await maybeArt($, eventsDigest(batch) + ' ' + newlyDone.name, newlyDone.name)
+    }
+    await maybeArt($, eventsDigest(batch))
     if (((await $.store.get('notifier')) as string | undefined) === me.sessionId) {
       if (Date.now() - lastFleet >= 30 * 60_000) { lastFleet = Date.now(); await fleetCard($, false) }
       if (Date.now() - lastInactive >= 60 * 60_000) { lastInactive = Date.now(); await fleetCard($, true) }
@@ -520,6 +527,57 @@ const bar = (items: MapItem[], width = 20) => {
 }
 const MARK: Record<string, string> = { done: '✓', active: '●', todo: '○', blocked: '✗' }
 
+
+// ── ASCII art: small, on-topic, at most one piece every 15 minutes ──
+const ART: { key: string; match: RegExp; art: string; caption: string }[] = [
+  { key: 'net', match: /\b(ssh|ping|curl|dig|netbird|wireguard|wg |route|nmap|tailscale|relay|dns|tcp|udp)\b/i, caption: 'packets, finding their way',
+    art: ' [laptop]──┐          ┌──[peer]\n           ├──(◉ wg)──┤\n [ thor ]──┘  relay   └──[peer]' },
+  { key: 'git', match: /\bgit (commit|push|merge|rebase|checkout|worktree|branch)|pull request|\bgh pr\b/i, caption: 'history, being written',
+    art: ' ●──●──●──●──●  main\n     \\        /\n      ●──●──●    feature' },
+  { key: 'db', match: /\b(postgres|psql|sqlite|spock|sql|database|migration)\b/i, caption: 'rows at rest',
+    art: '   .-----.\n  (       )\n  |`-----\'|  pg\n  |       |\n  `-------\'' },
+  { key: 'build', match: /\b(cargo|rustc|go build|make|npm run build|tsc|compile|bazel)\b/i, caption: 'turning source into binaries',
+    art: '   _  _     _\n  ( )( )   (_)  ⚙ ⚙\n   build ──► ▣ artifact' },
+  { key: 'test', match: /\b(pytest|cargo test|go test|npm test|vitest|jest|unittest|test suite)\b/i, caption: 'one assert at a time',
+    art: '  ┌─────────────────┐\n  │ ✓ ✓ ✓ ✓ ✓ ✓ ✓ ✓ │\n  └─────────────────┘' },
+  { key: 'deploy', match: /\b(deploy|ansible|terraform|rollout|release|kubectl|docker compose up)\b/i, caption: 'ship it (carefully)',
+    art: '      /\\\n     /  \\\n    | ◉◉ |\n    |____|\n    /_/\\_\\\n     ^^^^' },
+  { key: 'docs', match: /\b(readme|\.md\b|docs\/|markdown|adr|runbook)\b/i, caption: 'words that outlive the session',
+    art: '  ┌────────┐\n  │ ≡≡≡≡≡≡ │\n  │ ≡≡≡≡   │\n  │ ≡≡≡≡≡  │\n  └────────┘' },
+  { key: 'goat', match: /\bgoat/i, caption: 'the goat abides',
+    art: '    \\,,/\n    (oo)____\n     \\/     )\\\n      ||--||' },
+]
+let lastArtAt = 0
+const shownArt = new Set<string>()
+async function maybeArt($: any, text: string, milestone?: string) {
+  if (Date.now() - lastArtAt < 15 * 60_000) return
+  const pick = ART.find(a => a.match.test(text) && (milestone || !shownArt.has(a.key)))
+  if (!pick) return
+  lastArtAt = Date.now(); shownArt.add(pick.key)
+  await addCard($, { id: `a${++seq}`, kind: 'art', at: Date.now(), art: pick.art, caption: milestone ? `✓ milestone: ${milestone}` : pick.caption })
+}
+
+// ── where the time went: time per kind of work, as horizontal bars ──
+const timeBy = new Map<string, { ms: number; n: number }>()
+function workKind(tool: string, input: string): string {
+  if (['Read', 'Grep', 'Glob'].includes(tool)) return 'reading code'
+  if (['Edit', 'Write', 'NotebookEdit'].includes(tool)) return 'editing'
+  if (tool === 'Agent' || tool === 'Task') return 'subagents'
+  if (tool === 'Bash') {
+    if (/\b(pytest|cargo test|go test|npm test|vitest|jest|unittest)\b/.test(input)) return 'testing'
+    if (/\bgit\b|\bgh\b/.test(input)) return 'git & PRs'
+    if (/\b(ssh|ping|curl|dig|netbird|nmap|tailscale|aws ssm)\b/.test(input)) return 'network & hosts'
+    if (/\b(sleep|until|while true|wait)\b/.test(input)) return 'waiting'
+    return 'running commands'
+  }
+  if (tool.startsWith('mcp__') || tool === 'WebFetch' || tool === 'WebSearch') return 'web & tools'
+  return 'other'
+}
+async function timeCard($: any) {
+  const rows = [...timeBy.entries()].map(([label, v]) => ({ label, ms: v.ms, n: v.n })).sort((a, b) => b.ms - a.ms)
+  if (rows.length) await addCard($, { id: `t${++seq}`, kind: 'time', at: Date.now(), rows })
+}
+
 const LANG: Record<string, string> = { ts: 'ts', tsx: 'tsx', js: 'js', py: 'python', rs: 'rust', go: 'go', sh: 'bash', yml: 'yaml', yaml: 'yaml', json: 'json', md: 'markdown', sql: 'sql', toml: 'toml', html: 'html', css: 'css', tf: 'hcl' }
 const langOf = (path: string) => LANG[(path.split('.').pop() || '').toLowerCase()] || ''
 
@@ -616,6 +674,11 @@ const EXAMPLE: Card[] = [
       eta: '~35 min', etaBasis: 'three steps left; the suite takes ~12 min',
     },
   },
+  { id: 'exa1', kind: 'art', at: 0, art: ' ●──●──●──●──●  main\n     \\        /\n      ●──●──●    feature', caption: 'history, being written' },
+  { id: 'ext1', kind: 'time', at: 0, rows: [
+    { label: 'testing', ms: 1_260_000, n: 6 }, { label: 'reading code', ms: 540_000, n: 31 }, { label: 'editing', ms: 300_000, n: 12 },
+    { label: 'git & PRs', ms: 180_000, n: 9 }, { label: 'waiting', ms: 120_000, n: 2 },
+  ] },
   { id: 'ex3', kind: 'step', at: 0, ok: true, tool: 'Bash', label: 'npm run build', ms: 165_000, detail: '' },
   { id: 'ex4', kind: 'step', at: 0, ok: false, tool: 'Bash', label: 'npm test -- auth', ms: 18_000, detail: '3 failing: token refresh returns 401 after expiry' },
   {
@@ -723,6 +786,18 @@ export const register: Register = on => {
       await fleetCard($, false)
       return { text: 'Overwatch is on: this tab holds the needs-you queue, raises a notification per new ask, shows every active session\'s map every 30 min and inactive unfinished work every hour. Close it only with /lens overwatch close; closing the tab makes it come back.' }
     }
+    if (verb === 'art') {
+      lastArtAt = 0
+      const recent = eventsDigest(pending.slice(-30)) + ' ' + latestPrompt
+      const pick = ART.find(a => a.match.test(recent)) ?? ART[ART.length - 1]!
+      lastArtAt = Date.now()
+      await addCard($, { id: `a${++seq}`, kind: 'art', at: Date.now(), art: pick.art, caption: pick.caption })
+      return { text: 'Art above.' }
+    }
+    if (verb === 'time') {
+      await timeCard($)
+      return { text: timeBy.size ? 'Where the time went, above.' : 'No steps timed yet in this session.' }
+    }
     if (verb === 'map') {
       if (rest[0] === 'all') { await fleetCard($, false); return { text: 'Map of active sessions shown above.' } }
       if (rest[0] === 'inactive') { await fleetCard($, true); return { text: 'Inactive sessions with unfinished work shown above.' } }
@@ -778,6 +853,7 @@ export const register: Register = on => {
         '/lens more [code]   expand a card by the code on it (latest if omitted): mechanism, how to check it, a diagram\n' +
         '/lens map [all|inactive]   this session\'s lines of effort, every active session, or inactive unfinished ones\n' +
         '/lens overwatch [close]   make this tab Overwatch (queue + cross-session maps); close it on purpose\n' +
+        '/lens art   a small on-topic ASCII piece     /lens time   where this session\'s time went, as bars\n' +
         '/lens asks   the needs-you queue: open decisions from every session, answer in one place\n' +
         '/lens doc [code]   a one-page HTML explainer of a decision by its code, opened in the browser\n' +
         '/lens cost   the narrator\'s token use in this session\n\n' + WHERE,
@@ -819,6 +895,7 @@ export const register: Register = on => {
       await update($, pulseAtom, xs => [...xs, ms].slice(-16))
       if (ms >= slowest.ms) slowest = { ms, label }
       const ok = !(ran && (ran.isError || ran.deny))
+      { const k = workKind(tool, inputFor(tool, e as any)); const cur = timeBy.get(k) ?? { ms: 0, n: 0 }; timeBy.set(k, { ms: cur.ms + ms, n: cur.n + 1 }) }
       steps.n += 1
       if (!ok) steps.failed += 1
       const out = String(ran?.text ?? ran?.deny ?? (ran?.result !== undefined ? JSON.stringify(ran.result) : ''))
@@ -1048,6 +1125,35 @@ export const register: Register = on => {
             <Text dimColor>  {card.doc ? (card.doc.startsWith('/') ? `page: ${card.doc}` : card.doc) : `/lens doc ${codeOf(card.id)}`}</Text>
             {card.askId ? <Text color="yellow">   ● in the needs-you queue (/lens asks)</Text> : null}
           </Box>
+        </Box>
+      )
+    }
+
+    if (card.kind === 'art') {
+      return (
+        <Box flexDirection="column" paddingLeft={2}>
+          <Text color="cyan">{card.art}</Text>
+          <Text dimColor italic>   {card.caption}{card.id.startsWith('ex') ? '   · NOTIONAL example' : ''}</Text>
+        </Box>
+      )
+    }
+
+    if (card.kind === 'time') {
+      const total = card.rows.reduce((a, r) => a + r.ms, 0) || 1
+      const W = 28
+      return (
+        <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
+          <Text><Text bold>⏱ WHERE THE TIME WENT</Text><Text dimColor>  {hhmmss(card.at)} · {dur(total)} across {card.rows.reduce((a, r) => a + r.n, 0)} steps</Text>{card.id.startsWith('ex') ? <Text color="yellow"> · NOTIONAL example</Text> : null}</Text>
+          {card.rows.map((r, i) => {
+            const w = Math.max(1, Math.round((r.ms / total) * W))
+            return (
+              <Text key={`r${i}`}>
+                <Text>{r.label.padEnd(17)}</Text>
+                <Text color={['blue', 'cyan', 'green', 'magenta', 'yellow', 'white'][i % 6]}>{'█'.repeat(w)}</Text>
+                <Text dimColor>{'·'.repeat(W - w)} {String(Math.round((r.ms / total) * 100)).padStart(3)}%  {dur(r.ms)} · {r.n}×</Text>
+              </Text>
+            )
+          })}
         </Box>
       )
     }

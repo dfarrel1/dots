@@ -5,6 +5,8 @@ export type Card =
   | { id: string; kind: 'intent'; at: number; intent: string; realization: string; gaps: string }
   | { id: string; kind: 'step'; at: number; ok: boolean; tool: string; label: string; ms: number; detail: string }
   | { id: string; kind: 'note'; at: number; text: string }
+  | { id: string; kind: 'art'; at: number; art: string; caption: string }
+  | { id: string; kind: 'time'; at: number; rows: { label: string; ms: number; n: number }[] }
   | { id: string; kind: 'map'; at: number; map: WorkMap }
   | { id: string; kind: 'fleet'; at: number; sessions: SessionMap[]; inactive: boolean }
   | { id: string; kind: 'decision'; at: number; cls: 'design' | 'accountability' | 'default'; title: string; why: string; options: DecisionOption[]; ifSilent: string; askId?: string; doc?: string }
