@@ -127,13 +127,14 @@ def snapshot():
         wt = re.search(r"/\.claude/worktrees/([^/]+)", d.get("cwd") or "")
         label = names.get(sid) or (nm if d.get("nameSource") == "user" or not re.match(r"^[a-z0-9-]+-[0-9a-f]{2}$", nm) else "") \
             or (wt.group(1) if wt else "") or (info['lastPrompt'][:60] or os.path.basename(d.get('cwd') or '?'))
-        # working: the registry says busy/shell, or it is writing and spoke in the last 10 minutes (background jobs)
+        # working: the registry says busy, or it is writing and spoke in the last 10 minutes (background jobs)
         st = d.get("status")
         spoke = info.get("spoke") or active
         # a touched file alone is not work (hooks append to idle transcripts): it counts only if the session spoke recently
         recent_write = time.time() - active < 90 and time.time() - spoke < 600
-        state = "busy" if st in ("busy", "shell") or recent_write else "ask" if st == "waiting" else "idle"
-        if st not in ("busy", "shell") and LIMIT_RE.search(info["lastSaid"][-400:]):
+        # "shell" means only that a background command is still open, often for days; it is not the model working
+        state = "busy" if st == "busy" or recent_write else "ask" if st == "waiting" else "idle"
+        if state != "busy" and LIMIT_RE.search(info["lastSaid"][-400:]):
             state = "limit"
         cpu, rss = stats.get(str(pid), (0.0, 0))
         rows.append({**info, "sessionId": sid, "machine": me, "session": label, "state": state, "pid": pid,
@@ -289,25 +290,47 @@ def ui(stdscr, hosts):
             if x0 < W - 1:
                 stdscr.addnstr(0, x0, txt, W - 1 - x0, attr | curses.A_BOLD)
                 x0 += len(txt)
-        src = "   ".join([f"{me}: live"] + [f"{r.host}: " + (f"{ago(r.at)} ago" if r.at else "connecting…") + (f" ({r.err})" if r.err else "") for r in remotes])
-        stdscr.addnstr(1, 0, f" {src}" + (f"   only {only}" if only else ""), W - 1, curses.A_DIM)
-        lines = []  # (text, attr, is_selected_session)
+        # one colour per computer, used on its header chip, its heading bar and the gutter of every row it owns
+        palette = [C, M, B, G, Y]
+        allm = sorted(set(machines) | {me} | {r.host for r in remotes}, key=lambda m: (m != me, m))
+        mcol = {m: palette[i % len(palette)] for i, m in enumerate(allm)}
+        fresh = {me: "live"}
+        for r in remotes:
+            fresh[r.host] = (f"{ago(r.at)} ago" if r.at else "connecting…") + (f" ({r.err})" if r.err else "")
+        x0 = 0
+        for mach in allm:
+            mx = [x for x in rows if x["machine"] == mach]
+            chip = f" ▌{mach}{' (this computer)' if mach == me else ''}  " + " ".join(
+                f"{STYLE[k][0]}{c}" for k in ("ask", "busy", "idle", "limit") if (c := sum(x["state"] == k for x in mx))) + f"  {fresh.get(mach, '')}   "
+            if x0 < W - 1:
+                stdscr.addnstr(1, x0, chip, W - 1 - x0, mcol[mach] | curses.A_BOLD)
+                x0 += len(chip)
+        if only and x0 < W - 1:
+            stdscr.addnstr(1, x0, f"showing only {only}", W - 1 - x0, curses.A_DIM)
+        lines = []  # (text, attr, is_selected_session, machine or None)
         if show_summary and ov.get("summary"):
-            lines.append(("", 0, False))
-            lines.append((f" SUMMARY  as of {time.strftime('%H:%M', time.localtime(ov.get('at', 0) / 1000))} · from Overwatch, refreshed every 15 min   (v hides)", curses.A_BOLD, False))
+            lines.append(("", 0, False, None))
+            lines.append((f" SUMMARY  as of {time.strftime('%H:%M', time.localtime(ov.get('at', 0) / 1000))} · from Overwatch, refreshed every 15 min   (v hides)", curses.A_BOLD, False, None))
             for para in ov["summary"].splitlines():
                 for l in wrapw(para.replace("**", ""), W - 4)[:3]:
-                    lines.append(("  " + l, 0, False))
+                    lines.append(("  " + l, 0, False, None))
         si = -1
+        heads = {}  # machine -> its heading line, pinned at the top while that computer's rows scroll by
+        cur_m = None
         for kind, p in order:
             if kind == "machine":
-                lines.append(("", 0, False))
-                lines.append((f" ▌{p}", curses.A_BOLD, False))
+                cur_m = p
+                mx = [x for x in pool if x["machine"] == p]
+                tally = "   ".join(f"{STYLE[k][0]} {c} {w}" for k, w in (("ask", "need you"), ("busy", "working"), ("idle", "waiting"), ("limit", "stopped")) if (c := sum(x["state"] == k for x in mx)))
+                head = (f" {p.upper()}{'  · this computer' if p == me else ''}   {tally}   ({fresh.get(p, '')})", mcol.get(p, C) | curses.A_REVERSE | curses.A_BOLD, False, p)
+                heads[p] = head
+                lines.append(("", 0, False, None))
+                lines.append(head)
                 continue
             if kind == "proj":
                 proj, xs, nq = p
                 tally = "  ".join(f"{STYLE[k][0]}{c}" for k in ("ask", "busy", "idle", "limit") if (c := sum(x["state"] == k for x in xs)))
-                lines.append((f"   {proj}  " + tally + (f"   + {nq} quiet" if nq else ""), C | curses.A_BOLD, False))
+                lines.append((f"   {proj}  " + tally + (f"   + {nq} quiet" if nq else ""), C | curses.A_BOLD, False, cur_m))
                 continue
             si += 1
             x, mine = p, si == sel
@@ -318,31 +341,42 @@ def ui(stdscr, hosts):
             right = (f"{prog}  " if prog else "") + f"{ago(x.get('spoke', x['active']))} ago  {spark}"
             name = x["session"]
             room = max(10, W - len(right) - 11)
-            lines.append((f"     {mark} {name[:room]:<{room}}  {right}", (attr if not mine else attr | curses.A_REVERSE) | curses.A_BOLD, mine))
+            lines.append((f"     {mark} {name[:room]:<{room}}  {right}", (attr if not mine else attr | curses.A_REVERSE) | curses.A_BOLD, mine, cur_m))
             said = " ".join(x["lastSaid"].split()) or ("asked: " + " ".join(x["lastPrompt"].split()) if x["lastPrompt"] else "(no reply yet)")
             if x["sessionId"] in opened:
                 if m:
                     steps = "   ".join(f"{MARK.get(i.get('state'), '○')} {i.get('name', '')}" for i in m.get("mainline", []))
                     for k, l in enumerate(wrapw(steps, W - 19)[:2]):
-                        lines.append((("         steps:   " if k == 0 else "                  ") + l, C, False))
+                        lines.append((("         steps:   " if k == 0 else "                  ") + l, C, False, cur_m))
                     if m.get("eta") and m.get("eta") != "unknown":
-                        lines.append((f"         ETA:     {m['eta']}  ({m.get('etaBasis', '')})"[: W - 1], C, False))
-                lines.append(("         asked:   " + " ".join(x["lastPrompt"].split())[: W - 19], B, False))
+                        lines.append((f"         ETA:     {m['eta']}  ({m.get('etaBasis', '')})"[: W - 1], C, False, cur_m))
+                lines.append(("         asked:   " + " ".join(x["lastPrompt"].split())[: W - 19], B, False, cur_m))
                 for k, l in enumerate(wrapw(x["lastSaid"] or "(no reply yet)", W - 19)[:4]):
-                    lines.append((("         replied: " if k == 0 else "                  ") + l, 0, False))
-                lines.append((f"         {x['cwd']}  ·  {x['sessionId']}", curses.A_DIM, False))
-            else:
+                    lines.append((("         replied: " if k == 0 else "                  ") + l, 0, False, cur_m))
+                lines.append((f"         {x['cwd']}  ·  {x['sessionId']}", curses.A_DIM, False, cur_m))
+            elif x["state"] in ("busy", "ask") or now - x.get("spoke", x["active"]) < 3600:
+                # working, asking, or spoke within the hour: a second line with the step and latest reply;
+                # older idle sessions stay one line so every computer fits on a screen (space shows the rest)
                 now_txt = (f"now: {MARK.get(cur.get('state'), '○')} {cur.get('name', '')}  ·  " if cur else "") + said
-                lines.append((f"         {now_txt[: W - 11]}", curses.A_DIM, False))
+                lines.append((f"         {now_txt[: W - 11]}", curses.A_DIM, False, cur_m))
         if not show_all and any(x not in shown for x in pool):
-            lines.append(("", 0, False))
-            lines.append(("   quiet = an unnamed session with no question or reply for 30 min, or stopped at a usage limit   (a shows them)", curses.A_DIM, False))
+            lines.append(("", 0, False, None))
+            lines.append(("   quiet = an unnamed session with no question or reply for 30 min, or stopped at a usage limit   (a shows them)", curses.A_DIM, False, None))
         # scroll so the selected session's line is visible
         sel_line = next((i for i, l in enumerate(lines) if l[2]), 0)
         body = H - 4
         top = max(0, min(sel_line - body // 3, len(lines) - body))
-        for i, (t, a, _) in enumerate(lines[top: top + body]):
-            stdscr.addnstr(2 + i, 0, t.ljust(W - 1) if a & curses.A_REVERSE else t, W - 1, a)
+        view = lines[top: top + body]
+        # pin the heading of the computer whose rows are on screen, so every screenful says whose sessions these are
+        first_m = next((l[3] for l in view if l[3]), None)
+        if first_m and first_m in heads and lines.index(heads[first_m]) < top:
+            view = [heads[first_m]] + view[:-1]
+        for i, (t, a, _, mach) in enumerate(view):
+            if mach and heads.get(mach) is not (t, a, _, mach) and not t.startswith(" " + mach.upper()):
+                stdscr.addnstr(2 + i, 0, "▌", 1, mcol.get(mach, C) | curses.A_BOLD)
+                stdscr.addnstr(2 + i, 1, (t.ljust(W - 1) if a & curses.A_REVERSE else t)[1:], W - 2, a)
+            else:
+                stdscr.addnstr(2 + i, 0, t.ljust(W - 1) if a & curses.A_REVERSE else t, W - 1, a)
         stdscr.addnstr(H - 1, 0, " ↑↓ select   space expand   o open its tab   a all/recent   v summary   m computer   q quit ".ljust(W - 1), W - 1, curses.A_REVERSE)
         stdscr.refresh()
         ch = stdscr.getch()

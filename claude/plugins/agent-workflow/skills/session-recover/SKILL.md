@@ -120,9 +120,13 @@ reads the other computers named in `~/.claude/lens/config.json` (`"machines": ["
 question and reply. It costs no model calls. The Overwatch overview (`/lens overview`) is the
 summarized snapshot; session-top is the live one.
 
-The live view groups sessions by computer, then by project (the repository each runs in), two lines per
-session: its name, work-map progress (`▰▰▱▱ 2/4`) and time since its last question or reply, then its
-current step and latest reply. Space expands a session to its steps, ETA, last question and reply.
+The live view groups sessions by computer, then by project (the repository each runs in). Each computer
+has one colour: its chip in the second header line (with its own counts and how fresh its data is), its
+full-width heading bar, and a `▌` in the left gutter of every row it owns; the heading stays pinned at the
+top while that computer's rows scroll by. A session that is working, asking, or spoke in the last hour gets
+two lines: its name, work-map progress (`▰▰▱▱ 2/4`) and time since its last question or reply, then its
+current step and latest reply; older idle sessions get one line. A session whose only activity is an open
+background command counts as waiting, not working. Space expands a session to its steps, ETA, last question and reply.
 Sessions you named always show; unnamed worker sessions fold once quiet for 30 minutes. The summary
 at the top is Overwatch's plain-words overview (moving, stuck, needs you, duplicated), which Overwatch
 rewrites every 15 minutes into `~/.claude/lens/overview.json`.
