@@ -125,9 +125,10 @@ async function byCode($: any, code: string, kinds: string[]) {
 }
 const WHERE = 'lens lives in dfarrel1/dots claude/plugins/lens (hooks/register.tsx draws everything; README "Changing lens"). To change it, tell any session: "change lens: <what you want>".'
 
+let lastPlace: any = null
 async function addCard($: any, card: Card) {
   await update($, cards, list => [...list, card].slice(-300))
-  await $.ui.place({ id: card.id })
+  lastPlace = await $.ui.place({ id: card.id })
   cardsSinceReminder += 1
   // Remind only when BOTH enough cards and enough minutes have passed (whichever comes last).
   if (cardsSinceReminder >= REMIND_EVERY_CARDS && Date.now() - lastReminder >= REMIND_MIN_MS) {
@@ -887,7 +888,8 @@ export const register: Register = on => {
     }
     if (verb === 'overview') {
       await overviewCard($)
-      return { text: 'Overview of every session on every computer, above (maps built on request for sessions that had none).' }
+      const ok = lastPlace?.isPlaced
+      return { text: ok ? 'Overview of every session on every computer, above (maps built on request for sessions that had none).' : `The overview card was not drawn: ${lastPlace?.reason ?? 'no answer from the engine'}` }
     }
     if (verb === 'art') {
       lastArtAt = 0
