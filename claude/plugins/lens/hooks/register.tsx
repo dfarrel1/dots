@@ -277,9 +277,9 @@ async function narrate($: any) {
       await addCard($, { id: `m${uid()}`, kind: 'map', at: Date.now(), map: m })
       await timeCard($)
       const newlyDone = m.mainline.find(i => i.state === 'done' && before && before.mainline.some(b => b.name === i.name && b.state !== 'done'))
-      if (newlyDone) await maybeArt($, eventsDigest(batch) + ' ' + newlyDone.name, newlyDone.name)
+      if (newlyDone) await maybeArt($, batch, newlyDone.name)
     }
-    await maybeArt($, eventsDigest(batch))
+    await maybeArt($, batch)
     if (((await $.store.get('notifier')) as string | undefined) === me.sessionId) {
       if (Date.now() - lastFleet >= 30 * 60_000) { lastFleet = Date.now(); await fleetCard($, false) }
       if (Date.now() - lastInactive >= 60 * 60_000) { lastInactive = Date.now(); await fleetCard($, true) }
@@ -671,9 +671,13 @@ const ART: { key: string; match: RegExp; art: string; caption: string }[] = [
 ]
 let lastArtAt = 0
 const shownArt = new Set<string>()
-async function maybeArt($: any, text: string, milestone?: string) {
+// Decorative, so it must match the work: test the commands run (never reasoning or output),
+// and only when most of the batch's tool calls are that kind of work.
+async function maybeArt($: any, batch: Ev[], milestone?: string) {
   if (Date.now() - lastArtAt < 15 * 60_000) return
-  const pick = ART.find(a => a.match.test(text) && (milestone || !shownArt.has(a.key)))
+  const calls = batch.filter(ev => ev.kind === 'tool').map(ev => `${ev.tool} ${ev.input}`)
+  if (calls.length === 0) return
+  const pick = ART.find(a => calls.filter(c => a.match.test(c)).length * 2 > calls.length && (milestone || !shownArt.has(a.key)))
   if (!pick) return
   lastArtAt = Date.now(); shownArt.add(pick.key)
   await addCard($, { id: `a${uid()}`, kind: 'art', at: Date.now(), art: pick.art, caption: milestone ? `✓ milestone: ${milestone}` : pick.caption })
@@ -1319,7 +1323,7 @@ function drawCard($: any, card: Card, ui: any) {
       return (
         <Box flexDirection="column" paddingLeft={2}>
           <Text color="cyan">{card.art}</Text>
-          <Text dimColor italic>   {card.caption}{card.id.startsWith('ex') ? '   · NOTIONAL example' : ''}</Text>
+          <Text dimColor italic>   ✦ decoration, not data · {card.caption}{card.id.startsWith('ex') ? '   · NOTIONAL example' : ''}</Text>
         </Box>
       )
     }
@@ -1329,7 +1333,7 @@ function drawCard($: any, card: Card, ui: any) {
       const W = 28
       return (
         <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
-          <Text><Text bold>⏱ WHERE THE TIME WENT</Text><Text dimColor>  {hhmmss(card.at)} · {dur(total)} across {card.rows.reduce((a, r) => a + r.n, 0)} steps</Text>{card.id.startsWith('ex') ? <Text color="yellow"> · NOTIONAL example</Text> : null}</Text>
+          <Text><Text bold>⏱ WHERE THE TIME WENT</Text><Text dimColor>  {hhmmss(card.at)} · {dur(total)} across {card.rows.reduce((a, r) => a + r.n, 0)} steps · ▤ data: measured step times</Text>{card.id.startsWith('ex') ? <Text color="yellow"> · NOTIONAL example</Text> : null}</Text>
           {card.rows.map((r, i) => {
             const w = Math.max(1, Math.round((r.ms / total) * W))
             return (
@@ -1355,7 +1359,7 @@ function drawCard($: any, card: Card, ui: any) {
         ) : null
       return (
         <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
-          <Text><Text bold>⌖ WORK MAP</Text><Text dimColor>  {hhmmss(card.at)} · this session</Text>{card.id.startsWith('ex') ? <Text color="yellow"> · NOTIONAL example</Text> : null}</Text>
+          <Text><Text bold>⌖ WORK MAP</Text><Text dimColor>  {hhmmss(card.at)} · this session · ▤ data: estimated from the transcript</Text>{card.id.startsWith('ex') ? <Text color="yellow"> · NOTIONAL example</Text> : null}</Text>
           {row('mainline', m.mainline, 'blue')}
           {m.offshoots.length ? <Text dimColor>  ├─ offshoots (related, cropped up)</Text> : null}
           {row('  offshoots', m.offshoots, 'cyan')}
