@@ -1167,8 +1167,18 @@ export const register: Register = on => {
     const id = String((e.props as any).id)
     const list = await read($, cards)
     const card = list.find(c => c.id === id)
-    if (!card) return next(e)
     const { Box, Text, Code, Button, Markdown } = $.ui.resolve(e) as any
+    if (!card) return <Text dimColor>lens: card {id} is not in this session's saved state ({list.length} cards saved)</Text>
+    try {
+      return drawCard($, card, { Box, Text, Code, Button, Markdown })
+    } catch (err) {
+      return <Text color="red">lens could not draw card {id} ({card.kind}): {String((err as any)?.message ?? err)}</Text>
+    }
+  })
+}
+
+function drawCard($: any, card: Card, ui: any) {
+    const { Box, Text, Code, Button, Markdown } = ui
 
     if (card.kind === 'note') return <Text dimColor italic>{card.text}</Text>
 
@@ -1432,5 +1442,5 @@ export const register: Register = on => {
         )}
       </Box>
     )
-  })
 }
+
