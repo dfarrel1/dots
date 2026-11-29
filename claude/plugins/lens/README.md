@@ -32,11 +32,11 @@ writes the narration in the background, at most one card every 35 seconds.
 
 ## The band
 
-One line above the prompt in every session: mode, a sparkline of the last 16 steps' durations on a log scale
-(so a slow step stands out), the session's card count, and how many decisions across all sessions need you.
+One line above the prompt in every session: mode; **step times**, one bar per recent tool call, oldest left and
+newest at the arrow, taller = slower (log scale), with the slowest named; the session's card count, and how many decisions across all sessions need you.
 
 ```
-◉ lens guide ┊ steps ▁▂▁▅▂▇▃▁ last 2m45s ┊ 7 cards ┊ ★ 1 needs you
+◉ lens guide ┊ step times ▁▂▁▅▂▇▃▁→now · slowest 2m45s: npm test ┊ 7 cards ┊ ★ 1 needs you
 ```
 
 ## Work maps
@@ -58,7 +58,8 @@ Example and test output is labelled **NOTIONAL**.
 
 Decision cards are classed **design decision**, **your call** (human accountability) or **default** (clear best
 practice, proceeding unless you object). A decision card appears only for a choice the agent itself states or asks about. Each shows the recommendation, the other options with their consequences,
-standard tags (shortcut, durable, risk to a live environment, risk to dependent services), free-text trade-offs,
+standard tags (shortcut, durable, risk to a live environment, risk to dependent services), each with a one-line
+reason naming the mechanism (a risk tag without one is dropped), free-text trade-offs,
 and what happens if nobody answers. Your-call and design decisions a session waits on go into one queue
 (`~/.claude/lens/asks`, mirrored to the agent bus where one exists). `/lens asks` opens it from any tab: pick an
 option and the answer reaches the waiting session as its next prompt. The tab that last opened the queue raises a
