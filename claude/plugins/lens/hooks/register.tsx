@@ -407,7 +407,7 @@ async function postAsk($: any, d: { cls: any; title: string; why: string; option
   const id = `${Date.now().toString(36)}-${me.sessionId.slice(0, 8)}`
   const ask: Ask = { id, sessionId: me.sessionId, session: me.session, machine: me.machine, at: Date.now(), status: 'open', ...d }
   await $.fs.write(`${asksDir}/${id}.json`, JSON.stringify(ask, null, 1))
-  void sh($, ['abus', 'post', '--topic', 'needs-you', '--level', 'info', JSON.stringify(ask)]) // cross-machine mirror; ignored where no bus
+  await busPost($, 'needs-you', ask) // cross-machine mirror; ignored where no bus
   return id
 }
 async function loadAsks($: any): Promise<Ask[]> {
@@ -502,6 +502,7 @@ async function updateMap($: any, force = false): Promise<WorkMap | null> {
   await sh($, ['mkdir', '-p', mapsDir()])
   const sm: SessionMap = { ...map, sessionId: me.sessionId, session: me.session, machine: me.machine, updatedAt: Date.now(), lastActive }
   await $.fs.write(`${mapsDir()}/${me.sessionId}.json`, JSON.stringify(sm, null, 1))
+  await busPost($, 'lens-map', sm)
   return map
 }
 async function loadMaps($: any): Promise<SessionMap[]> {
@@ -511,6 +512,51 @@ async function loadMaps($: any): Promise<SessionMap[]> {
   for (const line of r.stdout.split('\n')) { try { const m = JSON.parse(line); if (m && m.sessionId) out.push(m) } catch {} }
   return out
 }
+// Cross-machine: maps and asks also travel on an agent bus (abus) when one is configured with /lens bus <name>.
+async function busArgs($: any): Promise<string[]> {
+  const b = (await $.store.get('bus')) as string | undefined
+  return b ? ['--bus', b] : []
+}
+async function busPost($: any, topic: string, payload: unknown) {
+  void sh($, ['abus', 'post', ...(await busArgs($)), '--topic', topic, '--level', 'info', JSON.stringify(payload)])
+}
+async function busMaps($: any): Promise<(SessionMap & { host: string })[]> {
+  const r = await sh($, ['abus', 'tail', ...(await busArgs($)), '--format', 'json', '--topic', 'lens-map'])
+  const latest = new Map<string, SessionMap & { host: string }>()
+  for (const line of r.stdout.split('\n')) {
+    try {
+      const env = JSON.parse(line)
+      const m = JSON.parse(env.msg)
+      if (m && m.sessionId) {
+        const prev = latest.get(m.sessionId)
+        if (!prev || (m.updatedAt ?? 0) > (prev.updatedAt ?? 0)) latest.set(m.sessionId, { ...m, host: String(env.host || m.machine || '?') })
+      }
+    } catch {}
+  }
+  return [...latest.values()]
+}
+
+const OVERVIEW_SYSTEM = `You summarise all of one person's coding-agent sessions across their computers.
+From the work maps (each: computer, session, mainline/offshoots/sidequests with states, ETA, last activity) and the
+count of decisions waiting on the operator, write 3-5 short plain lines: what is moving, what is stuck or idle with
+work unfinished, what needs the operator, and anything that looks duplicated across sessions. Name sessions. No preamble.`
+
+async function overviewCard($: any) {
+  if (!asksDir) await initQueue($)
+  const local = (await loadMaps($)).map(m => ({ ...m, host: m.machine || 'this computer' }))
+  const remote = await busMaps($)
+  const byId = new Map<string, SessionMap & { host: string }>()
+  for (const m of [...remote, ...local]) {
+    const prev = byId.get(m.sessionId)
+    if (!prev || m.updatedAt > prev.updatedAt) byId.set(m.sessionId, m)
+  }
+  const sessions = [...byId.values()].sort((a, b) => a.host.localeCompare(b.host) || b.lastActive - a.lastActive)
+  const asks = (await read($, asksAtom)).length
+  const res = await $.model.complete({ model: NARRATOR_MODEL, system: OVERVIEW_SYSTEM, prompt: JSON.stringify({ asks, sessions: sessions.map(m => ({ computer: m.host, session: m.session, idleMin: Math.round((Date.now() - m.lastActive) / 60000), eta: m.eta, mainline: m.mainline, offshoots: m.offshoots, sidequests: m.sidequests })) }).slice(0, 30000), maxTokens: 500, timeoutMs: 45_000 })
+  tally(res)
+  await addCard($, { id: `o${++seq}`, kind: 'overview', at: Date.now(), sessions, asks, summary: res.isAnswered ? res.text.trim() : '' })
+}
+
 const ACTIVE_MS = 30 * 60_000
 const unfinished = (m: WorkMap) => [...m.mainline, ...m.offshoots, ...m.sidequests].some(i => i.state !== 'done')
 async function fleetCard($: any, inactive: boolean) {
@@ -786,6 +832,16 @@ export const register: Register = on => {
       await fleetCard($, false)
       return { text: 'Overwatch is on: this tab holds the needs-you queue, raises a notification per new ask, shows every active session\'s map every 30 min and inactive unfinished work every hour. Close it only with /lens overwatch close; closing the tab makes it come back.' }
     }
+    if (verb === 'bus') {
+      if (!rest[0]) return { text: `Agent bus for maps and asks: ${((await $.store.get('bus')) as string) || 'none (local machine only)'}. Set with /lens bus <name>, clear with /lens bus none.` }
+      if (rest[0] === 'none') await $.store.delete('bus')
+      else await $.store.set('bus', rest[0])
+      return { text: rest[0] === 'none' ? 'Maps and asks stay on this computer.' : `Maps and asks now travel on the ${rest[0]} bus.` }
+    }
+    if (verb === 'overview') {
+      await overviewCard($)
+      return { text: 'Overview of every session on every computer, above.' }
+    }
     if (verb === 'art') {
       lastArtAt = 0
       const recent = eventsDigest(pending.slice(-30)) + ' ' + latestPrompt
@@ -854,6 +910,8 @@ export const register: Register = on => {
         '/lens map [all|inactive]   this session\'s lines of effort, every active session, or inactive unfinished ones\n' +
         '/lens overwatch [close]   make this tab Overwatch (queue + cross-session maps); close it on purpose\n' +
         '/lens art   a small on-topic ASCII piece     /lens time   where this session\'s time went, as bars\n' +
+        '/lens overview   every session on every computer: progress, current step, ETA, idle time, and a short summary\n' +
+        '/lens bus <name>   the agent bus that carries maps and asks between computers\n' +
         '/lens asks   the needs-you queue: open decisions from every session, answer in one place\n' +
         '/lens doc [code]   a one-page HTML explainer of a decision by its code, opened in the browser\n' +
         '/lens cost   the narrator\'s token use in this session\n\n' + WHERE,
@@ -1125,6 +1183,35 @@ export const register: Register = on => {
             <Text dimColor>  {card.doc ? (card.doc.startsWith('/') ? `page: ${card.doc}` : card.doc) : `/lens doc ${codeOf(card.id)}`}</Text>
             {card.askId ? <Text color="yellow">   ● in the needs-you queue (/lens asks)</Text> : null}
           </Box>
+        </Box>
+      )
+    }
+
+    if (card.kind === 'overview') {
+      const hosts = [...new Set(card.sessions.map(m => m.host))]
+      return (
+        <Box flexDirection="column" borderStyle="double" borderColor="blue" paddingX={1}>
+          <Text><Text bold color="blue">◉ OVERVIEW · all work, all computers</Text><Text dimColor>  {hhmmss(card.at)} · {card.sessions.length} sessions on {hosts.length} computer{hosts.length === 1 ? '' : 's'} · </Text>{card.asks ? <Text color="yellow" bold>★ {card.asks} need you</Text> : <Text dimColor>nothing needs you</Text>}</Text>
+          {card.summary ? <Box flexDirection="column" marginY={1}><Markdown text={card.summary} /></Box> : null}
+          {hosts.map(h => (
+            <Box key={h} flexDirection="column">
+              <Text bold>▌{h}</Text>
+              {card.sessions.filter(m => m.host === h).map((m, i) => {
+                const idle = Date.now() - m.lastActive
+                const now = m.mainline.find(x => x.state === 'active') ?? m.mainline.find(x => x.state === 'blocked') ?? m.mainline.find(x => x.state === 'todo')
+                return (
+                  <Text key={`${h}${i}`}>
+                    <Text>  {clip(m.session, 32).padEnd(34)}</Text>
+                    <Text color="blue">{bar(m.mainline, 12)}</Text>
+                    <Text dimColor> {m.mainline.filter(x => x.state === 'done').length}/{m.mainline.length}  </Text>
+                    <Text color={idle < ACTIVE_MS ? 'green' : 'gray'}>{idle < ACTIVE_MS ? '● active' : `○ idle ${dur(idle)}`}</Text>
+                    <Text dimColor>  ETA {m.eta}  </Text>
+                    <Text>{now ? `${MARK[now.state]} ${clip(now.name, 40)}` : '✓ done'}</Text>
+                  </Text>
+                )
+              })}
+            </Box>
+          ))}
         </Box>
       )
     }

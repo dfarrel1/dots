@@ -54,6 +54,13 @@ offshoots that cropped up, parallel sidequests, progress bars, and an estimated 
 `/lens map` shows it now; `/lens map all` shows one line per active session; `/lens map inactive` lists sessions
 that went quiet with work unfinished.
 
+## Overview of everything
+
+`/lens overview` (by request, usually in Overwatch) shows every session on every computer, grouped by computer: a
+progress bar of its mainline, the current step, active or idle for how long, its ETA, and a short written summary of
+what is moving, what is stuck and what needs you. Work maps travel between computers on an agent bus (abus) once one is
+set with `/lens bus <name>`; without one, the overview covers this computer.
+
 ## Overwatch
 
 One tab, **◉ OVERWATCH**, holds the needs-you queue, raises a macOS notification per new ask, and shows every
