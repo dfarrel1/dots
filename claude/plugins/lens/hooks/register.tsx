@@ -156,7 +156,7 @@ Return ONLY JSON, no prose, with these keys:
    verified = shown by a command's output, a test, a measurement, or an external source of truth named in the events;
    inferred = reasoned from partial evidence, not yet checked;
    guess = the agent is proceeding on an assumption to get through the work,
- "snippet": {"language": highlighter id (bash, python, rust, go, ts, yaml, json, diff, sql, text), "code": the 5-15 most important real lines copied verbatim from the events, "ref": "path:START-END" (absolute or repo-relative path and the 1-based line range the code came from) or "command output"} or null,
+ "snippet": {"language": highlighter id (bash, python, rust, go, ts, yaml, json, diff, sql, text), "code": the 5-15 most important real lines copied verbatim from the events, "ref": "path:START-END" (absolute or repo-relative path and the 1-based line range the code came from) or "command" when the lines are a command the agent ran, or "command output" when they are what a command printed} or null,
  "concept": one sentence teaching the domain concept this rests on, or null if nothing non-obvious,
  "decision": null unless the events show the agent choosing between real alternatives or asking the operator to choose. Then:
    {"class": "design" (a significant design or architecture choice) | "accountability" (a choice a human must own: people, money, access, production, legal, irreversible or outward-facing actions) | "default" (has a clear best-practice answer; the agent proceeds with it unless the operator objects),
@@ -1243,6 +1243,7 @@ export const register: Register = on => {
   })
 
   on('turn.step', async function* ($, e, next) {
+    if ((e as any).agentId) return yield* next(e) // subagents' and teammates' reasoning is theirs, not this session's
     const thinking: string[] = []
     const said: string[] = []
     const stream = next(e)
@@ -1261,6 +1262,9 @@ export const register: Register = on => {
   })
 
   on('tool.call', async ($, e, next) => {
+    // narrate this session's own loop only: subagents and teammates run their own work, and mixing their
+    // steps into this session's cards misattributes them (their result reaches this session as one Agent step)
+    if ((e as any).agentId) return next(e)
     const tool = String((e as any).tool)
     const id = String((e as any).tool_use_id ?? `t${uid()}`)
     const label = labelFor(tool, e as any)
