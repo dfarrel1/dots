@@ -11,10 +11,13 @@ Decks come from JSON packs, {"kind": "mind" | "goat" | "card", "items": [...]}, 
   fun --at-most 30m   show one only if none was shown in the last 30 minutes (for shell start-up)
   fun off | on        turn it off or on everywhere (lens too)
   fun stats           deck sizes and how many are left before a repeat
+  fun check           each flashcard against the doc it was checked on: ok, changed, gone, or not here
   fun weights mind=4 goat=1 card=1
 Each deck is dealt without repeats until it runs out. NO_COLOR is respected.
+A flashcard that names its doc (repo, source, blob) is withheld once that doc changes at origin/main,
+until it is re-checked; repos are looked up under $FUN_SRC (default ~/src/github.com).
 """
-import json, os, random, re, shutil, sys, textwrap, time
+import json, os, random, re, shutil, subprocess, sys, textwrap, time, unicodedata
 from pathlib import Path
 
 HOME = Path.home()
@@ -23,6 +26,9 @@ STATE = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local" / "state")) / "fun
 HERE = Path(__file__).resolve().parent
 DECKS = ["mind", "goat", "card"]
 DEFAULT_WEIGHTS = {"mind": 4, "goat": 1, "card": 1}
+OFF_HINT = " · `fun off` stops these"
+STATUS = {"built": "built", "partly built": "partly built", "designed": "designed, not built"}
+SRC = Path(os.environ.get("FUN_SRC", HOME / "src" / "github.com"))
 RARITY = {"common": "●", "uncommon": "◆", "rare": "★", "mythic": "✶"}
 COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
@@ -64,6 +70,27 @@ def write_json(path, value):
     tmp.replace(path)
 
 
+def width(s):
+    """Columns a string takes in a monospace terminal (wide East Asian characters take two)."""
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 0 if unicodedata.combining(ch) else 1 for ch in s)
+
+
+def card_state(it):
+    """ok | changed | gone | not here | unchecked, for a flashcard against the doc it was checked on."""
+    if not (it.get("repo") and it.get("source") and it.get("blob")):
+        return "unchecked"
+    repo = SRC / it["repo"]
+    if not (repo / ".git").exists():
+        return "not here"
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "rev-parse", f"origin/main:{it['source']}"], capture_output=True, text=True, timeout=5)
+    except Exception:
+        return "not here"
+    if r.returncode != 0:
+        return "gone"
+    return "ok" if r.stdout.strip() == it["blob"] else "changed"
+
+
 def deal(deck, n):
     st = read_json(STATE / "deal.json", {})
     cur = st.get(deck) or {}
@@ -87,9 +114,13 @@ def wrap(s, w):
     return textwrap.wrap(s, w) or [""]
 
 
+def art_lines(a):
+    return a.split("\n") if isinstance(a, str) else list(a or [])
+
+
 def rows_for(deck, it, w):
     """Rows are (text, ansi-code). Mirrors lens's card layout."""
-    art = [(str(l).replace("\t", "  ")[: w], "36") for l in (it.get("art") or [])]
+    art = [(str(l).replace("\t", "  ")[: w], "36") for l in art_lines(it.get("art"))]
     if deck == "mind":
         title = it.get("verdict") == "title"
         rows = art + [("", "")] + [(l, "") for l in wrap(f"“{it['quote']}”", w)]
@@ -98,7 +129,7 @@ def rows_for(deck, it, w):
         who = f"— title of {it['who']}'s {it['source']}" if title else f"— {it['who']}, {it['source']}"
         rows += [(l, "2;3") for l in wrap(who, w)]
         tier = it.get("tier", "classic")
-        cap = "✦ for fun · " + (f"{tier} · " if tier != "classic" else "") + ("a title, not a quote · " if title else "") + str(it.get("concept", ""))
+        cap = "✦ for fun · " + (f"{tier} · " if tier != "classic" else "") + ("a title, not a quote · " if title else "") + str(it.get("concept", "")) + OFF_HINT
     elif deck == "goat":
         r = it.get("rarity", "")
         rows = [(f"{it['name']}  {RARITY.get(r, '')} {r}".rstrip(), "1;33"), (it.get("type", "Goat"), "2"), ("", "")] + art
@@ -108,22 +139,22 @@ def rows_for(deck, it, w):
         rows += [("", "")] + [(l, "") for l in wrap(it.get("ability") or it.get("caper", ""), w)]
         if it.get("flavor"):
             rows += [(l, "2;3") for l in wrap(it["flavor"], w)]
-        cap = "✦ for fun · goat card"
+        cap = "✦ for fun · goat card" + OFF_HINT
     else:
         idea = it.get("idea") or []
         idea = idea if isinstance(idea, list) else [str(idea)]
         rows = [(f"◇ {it['title']}", "1;34"), ("", "")] + art + [("", "")]
         rows += [(l, "") for line in idea for l in wrap(line, w)]
         if it.get("source"):
-            rows.append((it["source"], "2;3"))
-        cap = "◇ flashcard · real concept"
+            rows.append((f"{it['repo']} · {it['source']}" if it.get("repo") else it["source"], "2;3"))
+        cap = "◇ flashcard · " + STATUS.get(it.get("status"), "real concept") + (f" · checked {it['checked']}" if it.get("checked") else "") + OFF_HINT
     return rows, cap
 
 
 def frame(rows, cap):
-    inner = max(20, max(len(t) for t, _ in rows))
+    inner = max(20, max(width(t) for t, _ in rows))
     edge = c("2", "·" + "┈" * (inner + 2) + "·")
-    out = [edge] + [c("2", "┊ ") + c(code, t) + " " * (inner - len(t)) + c("2", " ┊") for t, code in rows] + [edge, c("2;3", "  " + cap)]
+    out = [edge] + [c("2", "┊ ") + c(code, t) + " " * (inner - width(t)) + c("2", " ┊") for t, code in rows] + [edge, c("2;3", "  " + cap)]
     return "\n".join(out)
 
 
@@ -155,6 +186,15 @@ def main(argv):
             print(f"{d:<5} {len(decks[d]):>5} cards, {left} before a repeat")
         print("packs:", ", ".join(str(p) for p in pack_dirs()) or "none found")
         return
+    if args and args[0] == "check":
+        tally = {}
+        for it in decks["card"]:
+            st = card_state(it)
+            tally[st] = tally.get(st, 0) + 1
+            if st not in ("ok", "unchecked"):
+                print(f"{st:<9} {it.get('title', '?')}  ({it.get('repo', '')} {it.get('source', '')})")
+        print(" ".join(f"{k}={v}" for k, v in sorted(tally.items())) or "no flashcards")
+        return
     if args and args[0] == "weights":
         w = weights()
         for kv in args[1:]:
@@ -181,7 +221,14 @@ def main(argv):
         return
     w = weights()
     deck = only or random.choices(live, weights=[w.get(d, 0) for d in live])[0]
-    it = decks[deck][deal(deck, len(decks[deck]))]
+    it = None
+    for _ in range(min(12, len(decks[deck]))):
+        cand = decks[deck][deal(deck, len(decks[deck]))]
+        if deck != "card" or card_state(cand) in ("ok", "not here", "unchecked"):
+            it = cand
+            break
+    if it is None:
+        return
     width = min(62, max(30, shutil.get_terminal_size((80, 24)).columns - 6))
     print(frame(*rows_for(deck, it, width)))
     write_json(STATE / "last.json", {"at": time.time()})

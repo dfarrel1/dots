@@ -725,7 +725,10 @@ function wrap(s: string, w = ARTW): string[] {
   if (line) out.push(line)
   return out
 }
-const artOf = (a: unknown) => (Array.isArray(a) ? a : []).map(l => String(l).replace(/\t/g, '  ').slice(0, 60)).join('\n')
+const artOf = (a: unknown) => (Array.isArray(a) ? a : typeof a === 'string' ? a.split('\n') : []).map(l => String(l).replace(/\t/g, '  ').slice(0, 60)).join('\n')
+// every fun card says how to stop them; information cards never carry this
+const OFF_HINT = ' · /nofun stops these'
+const STATUS: Record<string, string> = { built: 'built', 'partly built': 'partly built', designed: 'designed, not built' }
 const RARITY: Record<string, string> = { common: '●', uncommon: '◆', rare: '★', mythic: '✶' }
 
 function mindCard(m: any): Card {
@@ -734,19 +737,20 @@ function mindCard(m: any): Card {
   const foot = wrap(isTitle ? `— title of ${m.who}'s ${m.source}` : `— ${m.who}, ${m.source}`)
   const tier = m.tier && m.tier !== 'classic' ? `${m.tier} · ` : ''
   return { id: `a${uid()}`, kind: 'art', at: Date.now(), deck: 'mind', art: artOf(m.art), text, foot,
-    caption: `✦ for fun · ${tier}${isTitle ? 'a title, not a quote · ' : ''}${m.concept ?? m.field ?? ''}` }
+    caption: `✦ for fun · ${tier}${isTitle ? 'a title, not a quote · ' : ''}${m.concept ?? m.field ?? ''}${OFF_HINT}` }
 }
 function goatCard(g: any): Card {
   const stats = Object.entries(g.stats ?? {}).slice(0, 4).map(([k, v]) => [String(k), Math.max(0, Math.min(10, Number(v) || 0))] as [string, number])
   return { id: `a${uid()}`, kind: 'art', at: Date.now(), deck: 'goat', art: artOf(g.art),
     title: `${g.name}${g.rarity ? '  ' + (RARITY[g.rarity] ?? '') + ' ' + g.rarity : ''}`, sub: g.type ?? 'Goat',
     stats, text: wrap(g.ability ?? g.caper ?? ''), foot: g.flavor ? wrap(g.flavor) : [],
-    caption: '✦ for fun · goat card' }
+    caption: `✦ for fun · goat card${OFF_HINT}` }
 }
 function flashCard(c: any): Card {
   return { id: `a${uid()}`, kind: 'art', at: Date.now(), deck: 'card', art: artOf(c.art),
     title: `◇ ${c.title}`, text: (Array.isArray(c.idea) ? c.idea : [String(c.idea ?? '')]).flatMap((l: string) => wrap(l)),
-    foot: c.source ? [c.source] : [], caption: '◇ flashcard · real concept' }
+    foot: c.source ? [c.repo ? `${c.repo} · ${c.source}` : c.source] : [],
+    caption: `◇ flashcard · ${STATUS[c.status] ?? 'real concept'}${c.checked ? ` · checked ${c.checked}` : ''}${OFF_HINT}` }
 }
 
 const FRESH_SYSTEM = `You make one small, original, nerdy terminal card about a real idea from mathematics, physics, computer science, information theory, complexity theory, dynamical systems, game theory, network theory, biology or philosophy. Prefer surprising, little-known, true ideas over famous ones. Reply with JSON only:
@@ -763,7 +767,20 @@ async function freshCard($: any): Promise<Card | null> {
   if (!o?.line || !Array.isArray(o.art)) return null
   await $.store.set('freshRecent', [...recent, String(o.concept)].slice(-50))
   return { id: `a${uid()}`, kind: 'art', at: Date.now(), deck: 'fresh', art: artOf(o.art.slice(0, 7)),
-    text: wrap(String(o.line)), foot: o.who ? [`after ${o.who}`] : [], caption: `✦ for fun · made fresh, not a quote · ${o.concept ?? ''}` }
+    text: wrap(String(o.line)), foot: o.who ? [`after ${o.who}`] : [], caption: `✦ for fun · made fresh, not a quote · ${o.concept ?? ''}${OFF_HINT}` }
+}
+
+// A flashcard names the doc it was checked against (repo, source, blob). If that doc has changed or gone
+// since, the card is withheld until someone re-checks it, so a card never teaches a superseded design.
+// A card whose repo is not cloned on this computer cannot be checked here and is shown as checked.
+let srcRoot = ''
+async function cardIsCurrent($: any, c: any): Promise<boolean> {
+  if (!c?.repo || !c?.source || !c?.blob) return true
+  if (!srcRoot) srcRoot = (await sh($, ['printenv', 'FUN_SRC'])).stdout.trim() || `${(await sh($, ['printenv', 'HOME'])).stdout.trim()}/src/github.com`
+  const dir = `${srcRoot}/${c.repo}`
+  if (!(await $.fs.exists(`${dir}/.git`).catch(() => false))) return true
+  const r = await sh($, ['git', '-C', dir, 'rev-parse', `origin/main:${c.source}`])
+  return r.exitCode === 0 && r.stdout.trim() === c.blob
 }
 
 async function drawFrom($: any, deck: Deck): Promise<Card | null> {
@@ -771,8 +788,12 @@ async function drawFrom($: any, deck: Deck): Promise<Card | null> {
   const p = await loadPacks($)
   const items = p[deck] ?? []
   if (!items.length) return null
-  const it = items[await deal($, deck, items.length)]
-  return deck === 'mind' ? mindCard(it) : deck === 'goat' ? goatCard(it) : flashCard(it)
+  for (let tries = 0; tries < Math.min(items.length, 12); tries++) {
+    const it = items[await deal($, deck, items.length)]
+    if (deck === 'card' && !(await cardIsCurrent($, it))) continue
+    return deck === 'mind' ? mindCard(it) : deck === 'goat' ? goatCard(it) : flashCard(it)
+  }
+  return null
 }
 
 async function breakCard($: any, only?: Deck): Promise<Card | null> {
