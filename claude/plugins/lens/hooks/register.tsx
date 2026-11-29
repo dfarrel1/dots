@@ -413,12 +413,20 @@ async function postAsk($: any, d: { cls: any; title: string; why: string; option
   await busPost($, 'needs-you', ask) // cross-machine mirror; ignored where no bus
   return id
 }
+// One JSON object per file; each file is read and parsed on its own (a file that fails to parse is skipped).
+async function readJsonDir($: any, dir: string): Promise<any[]> {
+  let entries: any[] = []
+  try { entries = await $.fs.list(dir) } catch { return [] }
+  const out: any[] = []
+  for (const e of entries) {
+    if (!String(e.name).endsWith('.json')) continue
+    try { out.push(JSON.parse(await $.fs.read(`${dir}/${e.name}`))) } catch {}
+  }
+  return out
+}
 async function loadAsks($: any): Promise<Ask[]> {
   if (!asksDir) await initQueue($)
-  const r = await sh($, ['sh', '-c', `cat "${asksDir}"/*.json 2>/dev/null | tr '\\n' ' ' | sed 's/} {/}\\n{/g'`])
-  const out: Ask[] = []
-  for (const line of r.stdout.split('\n')) { try { const a = JSON.parse(line); if (a && a.id) out.push(a) } catch {} }
-  return out
+  return (await readJsonDir($, asksDir)).filter(a => a && a.id)
 }
 async function saveAsk($: any, a: Ask) { await $.fs.write(`${asksDir}/${a.id}.json`, JSON.stringify(a, null, 1)) }
 const askRank = (a: Ask) => (a.cls === 'accountability' ? 0 : 1) * 1e13 + a.at
@@ -510,10 +518,7 @@ async function updateMap($: any, force = false): Promise<WorkMap | null> {
 }
 async function loadMaps($: any): Promise<SessionMap[]> {
   if (!asksDir) await initQueue($)
-  const r = await sh($, ['sh', '-c', `cat "${mapsDir()}"/*.json 2>/dev/null | tr '\\n' ' ' | sed 's/} {/}\\n{/g'`])
-  const out: SessionMap[] = []
-  for (const line of r.stdout.split('\n')) { try { const m = JSON.parse(line); if (m && m.sessionId) out.push(m) } catch {} }
-  return out
+  return (await readJsonDir($, mapsDir())).filter(m => m && m.sessionId)
 }
 // Cross-machine: maps and asks also travel on an agent bus (abus) when one is configured with /lens bus <name>.
 async function busArgs($: any): Promise<string[]> {
@@ -725,6 +730,8 @@ function wrap(s: string, w = ARTW): string[] {
   if (line) out.push(line)
   return out
 }
+// a path has no spaces to wrap at: cut it into lines of the card width
+const chop = (s: string, w = ARTW) => s.length <= w ? [s] : (s.match(new RegExp(`.{1,${w}}`, 'g')) ?? [s])
 const artOf = (a: unknown) => (Array.isArray(a) ? a : typeof a === 'string' ? a.split('\n') : []).map(l => String(l).replace(/\t/g, '  ').slice(0, 60)).join('\n')
 // every fun card says how to stop them; information cards never carry this
 const OFF_HINT = ' · /nofun stops these'
@@ -749,7 +756,7 @@ function goatCard(g: any): Card {
 function flashCard(c: any): Card {
   return { id: `a${uid()}`, kind: 'art', at: Date.now(), deck: 'card', art: artOf(c.art),
     title: `◇ ${c.title}`, text: (Array.isArray(c.idea) ? c.idea : [String(c.idea ?? '')]).flatMap((l: string) => wrap(l)),
-    foot: c.source ? [c.repo ? `${c.repo} · ${c.source}` : c.source] : [],
+    foot: c.source ? chop(c.repo ? `${String(c.repo).split('/').pop()}: ${c.source}` : String(c.source)) : [],
     caption: `◇ flashcard · ${STATUS[c.status] ?? 'real concept'}${c.checked ? ` · checked ${c.checked}` : ''}${OFF_HINT}` }
 }
 

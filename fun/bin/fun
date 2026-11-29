@@ -146,7 +146,8 @@ def rows_for(deck, it, w):
         rows = [(f"◇ {it['title']}", "1;34"), ("", "")] + art + [("", "")]
         rows += [(l, "") for line in idea for l in wrap(line, w)]
         if it.get("source"):
-            rows.append((f"{it['repo']} · {it['source']}" if it.get("repo") else it["source"], "2;3"))
+            src = f"{it['repo'].split('/')[-1]}: {it['source']}" if it.get("repo") else it["source"]
+            rows += [(l, "2;3") for l in textwrap.wrap(src, w, break_on_hyphens=False, break_long_words=True)]
         cap = "◇ flashcard · " + STATUS.get(it.get("status"), "real concept") + (f" · checked {it['checked']}" if it.get("checked") else "") + OFF_HINT
     return rows, cap
 
