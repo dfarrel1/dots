@@ -73,6 +73,8 @@ async function flushTally($: any) {
   await update($, spentAtom, s => q.reduce((a, b) => ({ calls: a.calls + b.calls, input: a.input + b.input, output: a.output + b.output }), s))
 }
 let seq = 0
+// Card ids must stay unique across reloads (seq restarts on every reload; a reused id redraws the old row).
+const uid = () => `${Date.now().toString(36)}${(++seq).toString(36)}`
 
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + ' …' : s)
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim()
@@ -133,7 +135,7 @@ async function addCard($: any, card: Card) {
     lastReminder = Date.now()
     const mode = await read($, modeAtom)
     const note: Card = {
-      id: `n${++seq}`,
+      id: `n${uid()}`,
       kind: 'note',
       at: Date.now(),
       text: `Mode: ${mode} mode · /lens guide · /lens watch · /lens both · /lens off · /lens persona <who is watching>`,
@@ -232,7 +234,7 @@ async function narrate($: any) {
         ? { language: String(j.snippet.language || 'text'), code: clip(j.snippet.code, 1600), ref: String(j.snippet.ref ?? '') }
         : null
     if (sn) sn = await realLines($, sn)
-    const beatId = `b${++seq}`
+    const beatId = `b${uid()}`
     sources.set(beatId, eventsDigest(batch))
     if (sources.size > 80) sources.delete(sources.keys().next().value as string)
     await addCard($, {
@@ -260,7 +262,7 @@ async function narrate($: any) {
       for (const o of opts) o.tags = o.tags.filter(tg => !tg.startsWith('risk') || (!!o.tagWhy?.[tg] && !(tg === 'risk-live' && /\b(commit|branch|pull request|PR|merge|push)\b/i.test(o.name) && !/deploy|prod|live|host|device|router/i.test(o.tagWhy?.[tg] ?? ''))))
       if (!opts.some(o => o.recommended) && opts[0]) opts[0].recommended = true
       const cls = ['design', 'accountability', 'default'].includes(dz.class) ? dz.class : 'design'
-      const decId = `x${++seq}`
+      const decId = `x${uid()}`
       sources.set(decId, eventsDigest(batch))
       let askId: string | undefined
       const agentAsked = batch.some(ev => ev.kind === 'say' && /\?|your call|do you want|which (one|option)|should i |shall i |let me know|confirm/i.test(ev.text))
@@ -271,7 +273,7 @@ async function narrate($: any) {
     const before = lastMap
     const m = await updateMap($)
     if (m) {
-      await addCard($, { id: `m${++seq}`, kind: 'map', at: Date.now(), map: m })
+      await addCard($, { id: `m${uid()}`, kind: 'map', at: Date.now(), map: m })
       await timeCard($)
       const newlyDone = m.mainline.find(i => i.state === 'done' && before && before.mainline.some(b => b.name === i.name && b.state !== 'done'))
       if (newlyDone) await maybeArt($, eventsDigest(batch) + ' ' + newlyDone.name, newlyDone.name)
@@ -296,7 +298,7 @@ async function narrate($: any) {
       if (k && typeof k.intent === 'string') {
         lastIntent = k.intent
         await addCard($, {
-          id: `i${++seq}`,
+          id: `i${uid()}`,
           kind: 'intent',
           at: Date.now(),
           intent: clip(k.intent, 220),
@@ -599,14 +601,14 @@ async function overviewCard($: any) {
   const asks = (await read($, asksAtom)).length
   const res = await $.model.complete({ model: NARRATOR_MODEL, system: OVERVIEW_SYSTEM, prompt: JSON.stringify({ asks, sessions: sessions.map(m => ({ computer: m.host, session: m.session, idleMin: Math.round((Date.now() - m.lastActive) / 60000), eta: m.eta, mainline: m.mainline, offshoots: m.offshoots, sidequests: m.sidequests })) }).slice(0, 30000), maxTokens: 500, timeoutMs: 45_000 })
   tally(res)
-  await addCard($, { id: `o${++seq}`, kind: 'overview', at: Date.now(), sessions, asks, summary: res.isAnswered ? res.text.trim() : '' })
+  await addCard($, { id: `o${uid()}`, kind: 'overview', at: Date.now(), sessions, asks, summary: res.isAnswered ? res.text.trim() : '' })
 }
 
 const ACTIVE_MS = 30 * 60_000
 const unfinished = (m: WorkMap) => [...m.mainline, ...m.offshoots, ...m.sidequests].some(i => i.state !== 'done')
 async function fleetCard($: any, inactive: boolean) {
   const maps = (await loadMaps($)).filter(m => (inactive ? Date.now() - m.lastActive >= ACTIVE_MS && unfinished(m) : Date.now() - m.lastActive < ACTIVE_MS))
-  await addCard($, { id: `f${++seq}`, kind: 'fleet', at: Date.now(), sessions: maps.sort((a, b) => a.session.localeCompare(b.session)), inactive })
+  await addCard($, { id: `f${uid()}`, kind: 'fleet', at: Date.now(), sessions: maps.sort((a, b) => a.session.localeCompare(b.session)), inactive })
 }
 let lastFleet = Date.now(), lastInactive = Date.now()
 const bar = (items: MapItem[], width = 20) => {
@@ -645,7 +647,7 @@ async function maybeArt($: any, text: string, milestone?: string) {
   const pick = ART.find(a => a.match.test(text) && (milestone || !shownArt.has(a.key)))
   if (!pick) return
   lastArtAt = Date.now(); shownArt.add(pick.key)
-  await addCard($, { id: `a${++seq}`, kind: 'art', at: Date.now(), art: pick.art, caption: milestone ? `✓ milestone: ${milestone}` : pick.caption })
+  await addCard($, { id: `a${uid()}`, kind: 'art', at: Date.now(), art: pick.art, caption: milestone ? `✓ milestone: ${milestone}` : pick.caption })
 }
 
 // ── where the time went: time per kind of work, as horizontal bars ──
@@ -666,7 +668,7 @@ function workKind(tool: string, input: string): string {
 }
 async function timeCard($: any) {
   const rows = [...timeBy.entries()].map(([label, v]) => ({ label, ms: v.ms, n: v.n })).sort((a, b) => b.ms - a.ms)
-  if (rows.length) await addCard($, { id: `t${++seq}`, kind: 'time', at: Date.now(), rows })
+  if (rows.length) await addCard($, { id: `t${uid()}`, kind: 'time', at: Date.now(), rows })
 }
 
 const LANG: Record<string, string> = { ts: 'ts', tsx: 'tsx', js: 'js', py: 'python', rs: 'rust', go: 'go', sh: 'bash', yml: 'yaml', yaml: 'yaml', json: 'json', md: 'markdown', sql: 'sql', toml: 'toml', html: 'html', css: 'css', tf: 'hcl' }
@@ -781,10 +783,10 @@ const EXAMPLE: Card[] = [
 ]
 
 async function showExample($: any, mode: Mode) {
-  const intro: Card = { id: `n${++seq}`, kind: 'note', at: Date.now(), text: `lens ${mode} mode is on. NOTIONAL examples of what you will see (not from this session):` }
+  const intro: Card = { id: `n${uid()}`, kind: 'note', at: Date.now(), text: `lens ${mode} mode is on. NOTIONAL examples of what you will see (not from this session):` }
   const show = EXAMPLE.filter(c =>
     mode === 'watch' ? c.kind === 'step' : mode === 'guide' ? c.kind !== 'step' : true,
-  ).map(c => ({ ...c, id: `${c.id}-${++seq}`, at: Date.now() }))
+  ).map(c => ({ ...c, id: `${c.id}-${uid()}`, at: Date.now() }))
   await update($, cards, list => [...list, intro, ...show].slice(-300))
   for (const c of [intro, ...show]) await $.ui.place({ id: c.id })
 }
@@ -892,7 +894,7 @@ export const register: Register = on => {
       const recent = eventsDigest(pending.slice(-30)) + ' ' + latestPrompt
       const pick = ART.find(a => a.match.test(recent)) ?? ART[ART.length - 1]!
       lastArtAt = Date.now()
-      await addCard($, { id: `a${++seq}`, kind: 'art', at: Date.now(), art: pick.art, caption: pick.caption })
+      await addCard($, { id: `a${uid()}`, kind: 'art', at: Date.now(), art: pick.art, caption: pick.caption })
       return { text: 'Art above.' }
     }
     if (verb === 'time') {
@@ -904,7 +906,7 @@ export const register: Register = on => {
       if (rest[0] === 'inactive') { await fleetCard($, true); return { text: 'Inactive sessions with unfinished work shown above.' } }
       const m = await updateMap($, true)
       if (!m) return { text: 'Could not build a map yet (no prompts or events).' }
-      await addCard($, { id: `m${++seq}`, kind: 'map', at: Date.now(), map: m })
+      await addCard($, { id: `m${uid()}`, kind: 'map', at: Date.now(), map: m })
       return { text: 'Work map shown above.' }
     }
     if (verb === 'asks') {
@@ -983,7 +985,7 @@ export const register: Register = on => {
 
   on('tool.call', async ($, e, next) => {
     const tool = String((e as any).tool)
-    const id = String((e as any).tool_use_id ?? `t${++seq}`)
+    const id = String((e as any).tool_use_id ?? `t${uid()}`)
     const label = labelFor(tool, e as any)
     const start = Date.now()
     running.set(id, { tool, label, start })
@@ -1006,7 +1008,7 @@ export const register: Register = on => {
       if (pending.length > 60) pending.splice(0, pending.length - 60)
       if (ok && tool === 'Edit' && (await read($, modeAtom)) !== 'off') {
         const d = await editDiff($, String((e as any).file_path), (e as any).old_string, (e as any).new_string)
-        if (d) await addCard($, { id: `d${++seq}`, kind: 'diff', at: Date.now(), path: String((e as any).file_path), ...d })
+        if (d) await addCard($, { id: `d${uid()}`, kind: 'diff', at: Date.now(), path: String((e as any).file_path), ...d })
       }
       const fp = (e as any).file_path ?? (e as any).notebook_path
       if (typeof fp === 'string' && ['Read', 'Write', 'Edit', 'NotebookEdit'].includes(tool)) {
@@ -1015,13 +1017,13 @@ export const register: Register = on => {
       const mode = await read($, modeAtom)
       if (mode === 'guide' && ms > 60_000 && !offeredWatch) {
         offeredWatch = true
-        const note: Card = { id: `n${++seq}`, kind: 'note', at: Date.now(), text: `⏱ That step took ${dur(ms)}. /lens both adds a timed line for every step and a live timer for running ones.` }
+        const note: Card = { id: `n${uid()}`, kind: 'note', at: Date.now(), text: `⏱ That step took ${dur(ms)}. /lens both adds a timed line for every step and a live timer for running ones.` }
         await update($, cards, list => [...list, note].slice(-300))
         await $.ui.place({ id: note.id })
       }
       if (mode === 'watch' || mode === 'both') {
         const firstErr = ok ? '' : clip(oneLine(out.split('\n').find(l => /error|fail|denied|refus|not found|exit/i.test(l)) || out), 160)
-        await addCard($, { id: `s${++seq}`, kind: 'step', at: Date.now(), ok, tool, label, ms, detail: firstErr })
+        await addCard($, { id: `s${uid()}`, kind: 'step', at: Date.now(), ok, tool, label, ms, detail: firstErr })
       }
     }
   }).catch(($, e, next) => next(e))
