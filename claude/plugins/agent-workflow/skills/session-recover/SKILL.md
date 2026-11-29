@@ -41,10 +41,11 @@ last message. Use real names (PRs, files, hosts). Publish it with the Artifact t
 
 ## 4. Reopen the rest
 
-Write one spec per line, `<session-id>|<tab name>|<kick or ->`, and pipe it in:
+Write one spec per line, `<session-id>|<tab name>|<kick or ->`, and pipe it in. Add `--kick` only when
+the operator asked for those sessions to be restarted:
 
 ```bash
-session-recover open <<'EOF'
+session-recover open --kick <<'EOF'
 <id>|release 1.0 push|kick
 <id>|offboarding driver|-
 EOF
@@ -54,11 +55,16 @@ EOF
   name so Claude's own title updates can't replace it.
 - **kick:** sends a restart prompt (the computer restarted; check PRs, CI, worktrees,
   background jobs and restart notes; restart workers; carry on). Use it for the sessions
-  the operator asks to restart. `-` resumes the session idle, waiting for the operator.
+  the operator asks to restart. It takes effect only with `open --kick` (or `"auto_kick": true`
+  in `~/.claude/lens/config.json`); without it a `kick` line resumes idle and the tool says so.
+  `-` resumes the session idle, waiting for the operator.
 - **Terminal:** iTerm2 with tabs in a vertical list on the left (`brew install --cask iterm2`
   if it is missing). `--terminal wezterm` puts them in WezTerm tabs along the top instead.
-- Each tab runs `claude --resume <id> --dangerously-skip-permissions` from the session's
-  project directory, staggered 4 s apart.
+- **Permissions:** each tab runs `claude --resume <id>` from the session's project directory,
+  staggered 4 s apart, in the permission mode the transcript last recorded
+  (`--permission-mode <mode>`), or Claude's default when none is recorded. It never adds
+  `--dangerously-skip-permissions` unless asked: `open --skip-permissions`, or
+  `"skip_permissions": true` in the config.
 
 ## Tab names stay put
 
@@ -71,12 +77,21 @@ recorded name back within 5 seconds if anything changes it.
 - Name a session opened some other way: `session-recover name <session-id> "<tab name>"`.
 - One pass by hand: `session-recover keep-names --once`.
 
-## Overwatch
+## Overwatch (opt-in)
 
-The keeper also keeps one **◉ OVERWATCH** tab open (the needs-you queue and cross-session work maps from the
-lens mod). It reopens it within seconds if it is closed by accident. `session-recover overwatch close` (or
-`/lens overwatch close` in that tab) closes it on purpose; `session-recover overwatch open` brings it back.
-The keeper runs as a launch agent, so it and Overwatch come back after a restart.
+Overwatch is one **◉ OVERWATCH** tab holding the needs-you queue and cross-session work maps from the lens
+mod. It is off until turned on:
+
+| Command | Effect |
+|---|---|
+| `session-recover overwatch enable` | turn it on and open it; while on, the keeper reopens it within about 2 minutes if it stops |
+| `session-recover overwatch disable` (alias `close`, or `/lens overwatch close`) | turn it off; the keeper never reopens it, and this wins over the config key |
+| `session-recover overwatch open` | open it once, without turning it on |
+| `session-recover overwatch status` | on, off or disabled, and whether it is running |
+
+`"overwatch": true` in `~/.claude/lens/config.json` also turns it on. It runs in `~/.claude/overwatch`
+(override with `SESSION_RECOVER_OVERWATCH_DIR` or `"overwatch_dir"`), with Claude's default permissions
+unless `"skip_permissions": true`.
 
 ## Rules the tool already enforces
 
@@ -115,8 +130,10 @@ is what every session and the keeper run.
 `session-top` is a live view of every session on every computer, like `top`: state (● working,
 ○ waiting for you, ⏸ stopped at a usage limit), time since the transcript last changed, CPU and memory,
 the last 10 minutes of activity one cell per minute, and the latest reply. It refreshes every 2 s and
-reads the other computers named in `~/.claude/lens/config.json` (`"machines": ["workhorse"]`) every
-10 s with `ssh <host> session-top --json`. Enter jumps to that session's iTerm2 tab; `d` shows the last
+reads the other computers named in `~/.claude/lens/config.json` (`"machines": ["other-mac"]`) every
+10 s over ssh, running `session-top --json` when it is on that computer's PATH, else this script's path
+relative to the home folder; set `"remote_cmd"` (a string, or `{"host": "command"}`) or
+`SESSION_TOP_REMOTE_CMD` when it lives elsewhere. Enter jumps to that session's iTerm2 tab; `d` shows the last
 question and reply. It costs no model calls. The Overwatch overview (`/lens overview`) is the
 summarized snapshot; session-top is the live one.
 
@@ -129,4 +146,5 @@ current step and latest reply; older idle sessions get one line. A session whose
 background command counts as waiting, not working. Space expands a session to its steps, ETA, last question and reply.
 Sessions you named always show; unnamed worker sessions fold once quiet for 30 minutes. The summary
 at the top is Overwatch's plain-words overview (moving, stuck, needs you, duplicated), which Overwatch
-rewrites every 15 minutes into `~/.claude/lens/overview.json`.
+rewrites into `~/.claude/lens/overview.json` at most every 15 minutes, and only when a map, a session's
+activity or the asks count changed.

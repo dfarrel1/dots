@@ -72,8 +72,14 @@ lens has built one and a basic report (last prompt, last reply, idle time) other
 ## Overwatch
 
 One tab, **◉ OVERWATCH**, holds the needs-you queue, raises a macOS notification per new ask, and shows every
-active session's map every 30 minutes and inactive unfinished work every hour. The session-recover keeper reopens
-it whenever it is not running. Close it on purpose with `/lens overwatch close`; closing the tab brings it back.
+active session's map every 30 minutes and inactive unfinished work every hour. Its plain-words summary for
+`session-top` is refreshed at most every 15 minutes, and only when something it summarizes changed.
+
+Overwatch is opt-in. `session-recover overwatch enable` (or `"overwatch": true` in `~/.claude/lens/config.json`)
+turns it on, and the session-recover keeper then reopens it whenever it is not running.
+`session-recover overwatch disable` or `/lens overwatch close` turns it off, and the keeper does not bring it
+back. It starts in `~/.claude/overwatch` with Claude's default permissions; `"skip_permissions": true` in the
+config starts it with `--dangerously-skip-permissions`.
 
 Example and test output is labelled **NOTIONAL**.
 

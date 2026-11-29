@@ -617,7 +617,18 @@ async function fillMissingMaps($: any) {
 
 // The overview without drawing it: maps from every computer, merged, and a plain-words summary. It is also saved to
 // ~/.claude/lens/overview.json, which the live terminal view (session-top) shows at its top.
-async function buildOverview($: any, fill: boolean) {
+// The scheduled overview skips its model call when nothing it summarizes has changed: same asks count and,
+// per session, the same map and the same last activity (idle minutes alone do not count as a change).
+let lastOverviewInputs = ''
+let lastOverviewResult: { sessions: any[], asks: number, summary: string } | null = null
+function overviewInputs(asks: number, sessions: any[]): string {
+  const key = JSON.stringify({ asks, sessions: sessions.map(m => [m.sessionId, m.host, m.session, m.lastActive, m.eta, m.mainline, m.offshoots, m.sidequests]) })
+  let h = 0x811c9dc5 // FNV-1a, 32-bit: a small fingerprint instead of keeping a 30 KB string
+  for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0 }
+  return `${key.length}:${h.toString(16)}`
+}
+
+async function buildOverview($: any, fill: boolean, skipIfUnchanged = false) {
   if (!asksDir) await initQueue($)
   await sh($, ['mkdir', '-p', mapsDir()])
   if (fill) await fillMissingMaps($)
@@ -635,10 +646,13 @@ async function buildOverview($: any, fill: boolean) {
   }
   const sessions = [...byId.values()].sort((a, b) => a.host.localeCompare(b.host) || b.lastActive - a.lastActive)
   const asks = (await read($, asksAtom)).length
+  const inputs = overviewInputs(asks, sessions)
+  if (skipIfUnchanged && lastOverviewResult && inputs === lastOverviewInputs) return lastOverviewResult
   const res = await $.model.complete({ model: NARRATOR_MODEL, system: OVERVIEW_SYSTEM, prompt: JSON.stringify({ asks, sessions: sessions.map(m => ({ computer: m.host, session: m.session, idleMin: Math.round((Date.now() - m.lastActive) / 60000), eta: m.eta, mainline: m.mainline, offshoots: m.offshoots, sidequests: m.sidequests })) }).slice(0, 30000), maxTokens: 500, timeoutMs: 45_000 })
   tally(res)
   const summary = res.isAnswered ? res.text.trim() : ''
   try { await $.fs.write(asksDir.replace(/\/asks$/, '/overview.json'), JSON.stringify({ at: Date.now(), asks, summary, sessions })) } catch {}
+  if (summary) { lastOverviewInputs = inputs; lastOverviewResult = { sessions, asks, summary } }
   return { sessions, asks, summary }
 }
 
@@ -1019,8 +1033,8 @@ export const register: Register = on => {
         if (((await $.store.get('notifier')) as string | undefined) !== me.sessionId) return
         if (Date.now() - lastFleet >= 30 * 60_000) { lastFleet = Date.now(); await fleetCard($, false) }
         if (Date.now() - lastInactive >= 60 * 60_000) { lastInactive = Date.now(); await fleetCard($, true) }
-        // keep the live view's summary fresh: one small model call every 15 minutes, no cards drawn
-        if (Date.now() - lastOverviewFile >= 15 * 60_000) { lastOverviewFile = Date.now(); await buildOverview($, false) }
+        // keep the live view's summary fresh: at most one small model call every 15 minutes, none when nothing changed
+        if (Date.now() - lastOverviewFile >= 15 * 60_000) { lastOverviewFile = Date.now(); await buildOverview($, false, true) }
       })()
     })
     $.clock.every(1000, () => {
