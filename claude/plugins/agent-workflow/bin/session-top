@@ -5,6 +5,10 @@
   session-top --json          this computer's sessions once, as JSON (what other computers read)
   session-top --hosts a,b     other computers to read (default: "machines" in ~/.claude/lens/config.json)
 
+The command run on another computer is, first match wins: SESSION_TOP_REMOTE_CMD; "remote_cmd" in the
+config (one string for every host, or {"host": "command"}); else `session-top --json` when it is on that
+computer's PATH, falling back to this script's own path (relative to the home folder) there.
+
 Sessions are grouped by what they need: ◆ needs you (waiting on a question or permission), ● working,
 ○ waiting for your next message. Sessions quiet for over 30 minutes and those stopped at a usage limit
 fold into one line per project (a shows them); sessions you named always show. Each session takes two lines: its name, computer, time since its last
@@ -16,7 +20,7 @@ Keys: ↑/↓ select · space opens or closes a session (last question and reply
 Reads only local files and `ps` (and `ssh <host> session-top --json` for other computers); costs no
 model calls. Defined in dfarrel1/dots claude/plugins/agent-workflow/bin/session-top.
 """
-import curses, glob, json, os, re, socket, subprocess, sys, threading, time
+import curses, glob, json, os, re, shlex, socket, subprocess, sys, threading, time
 from collections import defaultdict, deque
 
 HOME = os.path.expanduser("~")
@@ -25,7 +29,24 @@ SESSIONS = os.path.join(HOME, ".claude", "sessions")
 NAMES = os.path.join(HOME, ".claude", "session-recover", "tab-names.json")
 LENS_CONFIG = os.path.join(HOME, ".claude", "lens", "config.json")
 SELF = os.path.abspath(__file__)
-REMOTE_CMD = "python3 ~/src/github.com/dfarrel1/dots/claude/plugins/agent-workflow/bin/session-top --json"
+
+
+def remote_cmd(host):
+    """The shell command that prints a remote computer's sessions as JSON."""
+    env = os.environ.get("SESSION_TOP_REMOTE_CMD")
+    if env:
+        return env
+    try:
+        cfg = json.load(open(LENS_CONFIG)).get("remote_cmd")
+    except Exception:
+        cfg = None
+    if isinstance(cfg, dict):
+        cfg = cfg.get(host)
+    if isinstance(cfg, str) and cfg.strip():
+        return cfg
+    rel = os.path.relpath(SELF, HOME)
+    here = f'"$HOME"/{shlex.quote(rel)}' if not rel.startswith("..") else shlex.quote(SELF)
+    return f"if command -v session-top >/dev/null 2>&1; then session-top --json; else python3 {here} --json; fi"
 LIMIT_RE = re.compile(r"usage limit|limit reached|rate limit|hit your (weekly |daily |session )?limit|out of (extra )?usage|resets? (at|on) ", re.I)
 IDLE_FOLD_S = 2 * 3600
 
@@ -150,7 +171,7 @@ class Remote(threading.Thread):
     def run(self):
         while True:
             try:
-                r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", self.host, REMOTE_CMD],
+                r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", self.host, remote_cmd(self.host)],
                                    capture_output=True, text=True, timeout=25)
                 if r.returncode == 0:
                     self.rows, self.at, self.err = json.loads(r.stdout), time.time(), ""

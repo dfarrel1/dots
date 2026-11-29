@@ -7,12 +7,16 @@
       last operator prompt and the last thing the session said, so whoever runs it
       can judge which were finished and which were mid-work.
 
-  session-recover open [--terminal iterm|wezterm] [--prompt-file F] < specs
+  session-recover open [--terminal iterm|wezterm] [--prompt-file F] [--kick] [--skip-permissions] < specs
       One spec per line:  <session-id>|<tab name>|<kick|->
       Opens each session in its own named tab (iTerm2 vertical tabs by default),
-      resumed with `claude --resume <id> --dangerously-skip-permissions`, from the
-      project directory it was started in. `kick` also sends the restart prompt so
-      the session checks what survived and carries on; `-` resumes it idle.
+      resumed with `claude --resume <id>` from the project directory it was started in,
+      in the permission mode its transcript last recorded (none recorded: Claude's default).
+      `--skip-permissions` (or "skip_permissions": true in ~/.claude/lens/config.json)
+      resumes with --dangerously-skip-permissions instead.
+      `kick` sends the restart prompt so the session checks what survived and carries on,
+      but only with `--kick` (or "auto_kick": true in the config); otherwise it resumes idle,
+      as `-` does.
 
   session-recover live
       Live sessions (pid, session id, name, cwd).
@@ -23,13 +27,16 @@
       named in ~/.claude/lens/config.json, only when they changed. The Mac keeper runs it every 5 minutes; on
       Linux run `publish --loop` as a user service.
 
-  session-recover overwatch [status|open|close]
-      Overwatch is one tab that holds the needs-you queue and the cross-session work maps. The keeper
-      reopens it whenever it is not running, unless it was closed with `overwatch close`.
+  session-recover overwatch [status|enable|disable|open|close]
+      Overwatch is one tab that holds the needs-you queue and the cross-session work maps. It is off
+      until `overwatch enable` (or "overwatch": true in the config); while enabled, the keeper reopens it
+      whenever it is not running. `disable` (alias `close`) stops that, and a disable always wins over
+      the config key. `open` opens it once without enabling it. It runs in ~/.claude/overwatch
+      (override: SESSION_RECOVER_OVERWATCH_DIR or "overwatch_dir" in the config).
 
   session-recover keep-names [--once] [--every 5] [--no-overwatch]
       Keep iTerm2 tab names: its built-in Claude trigger retitles tabs "Chat". `open` records
-      each tab's name and starts this loop in the background.
+      each tab's name and starts this loop in the background. It reopens Overwatch only when enabled.
 
 Defined in dfarrel1/dots claude/plugins/agent-workflow/bin/session-recover (skill: skills/session-recover/SKILL.md).
 To change it, tell a session "change session-recover: <what you want>".
@@ -44,6 +51,18 @@ HOME = os.path.expanduser("~")
 PROJECTS = os.path.join(HOME, ".claude", "projects")
 SESSIONS = os.path.join(HOME, ".claude", "sessions")
 STATE = os.path.join(HOME, ".claude", "session-recover")
+LENS_CONFIG = os.path.join(HOME, ".claude", "lens", "config.json")
+# Values `claude --permission-mode` accepts. "default" is recorded for Claude's normal mode and needs no flag.
+PERMISSION_MODES = {"acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"}
+
+
+def config():
+    """~/.claude/lens/config.json, or {} when missing or unreadable."""
+    try:
+        d = json.load(open(LENS_CONFIG))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
 DEFAULT_PROMPT = (
     "This computer restarted (or the terminal holding this session closed) and killed this "
     "session and every teammate or background job it was running. Check what survived: your "
@@ -95,7 +114,7 @@ def registry_cwd():
 
 
 def summarize(path):
-    title = first_cwd = None
+    title = first_cwd = perm = None
     users, last_text, last_ts, n = [], None, None, 0
     for line in open(path, errors="replace"):
         try:
@@ -110,6 +129,8 @@ def summarize(path):
             continue
         if first_cwd is None and d.get("cwd"):
             first_cwd = d["cwd"]
+        if d.get("permissionMode"):
+            perm = d["permissionMode"]
         m = d.get("message") or {}
         if t == "user" and not d.get("isMeta"):
             c = m.get("content")
@@ -125,7 +146,7 @@ def summarize(path):
                     last_text = x["text"].strip()
     return {"title": title, "first_cwd": first_cwd, "prompts": n,
             "last_prompt": users[-1] if users else "", "last_said": last_text or "",
-            "last_ts": last_ts}
+            "last_ts": last_ts, "permission_mode": perm}
 
 
 def project_dir(sid, info, reg):
@@ -164,10 +185,19 @@ def cmd_scan(a):
         print(f"   last said:   {said[:600]}\n")
 
 
-def launcher(sid, cwd, kick, prompt_file):
+def permission_flag(mode, skip):
+    """The permission argument for a resumed session: skip only when asked, else the recorded mode."""
+    if skip:
+        return " --dangerously-skip-permissions"
+    if mode in PERMISSION_MODES:
+        return f" --permission-mode {mode}"
+    return ""
+
+
+def launcher(sid, cwd, kick, prompt_file, perm=""):
     os.makedirs(STATE, exist_ok=True)
     path = os.path.join(STATE, f"resume-{sid}.sh")
-    cmd = f"claude --resume {sid} --dangerously-skip-permissions"
+    cmd = f"claude --resume {sid}{perm}"
     if kick:
         cmd += f' "$(cat {shlex.quote(prompt_file)})"'
     with open(path, "w") as f:
@@ -236,14 +266,11 @@ def open_wezterm(specs):
         time.sleep(4)
 
 
-def cmd_open(a):
-    prompt_file = a.prompt_file or os.path.join(STATE, "kickoff.txt")
-    if not a.prompt_file:
-        os.makedirs(STATE, exist_ok=True)
-        open(prompt_file, "w").write(DEFAULT_PROMPT + "\n")
+def plan_open(lines, prompt_file, skip=False, allow_kick=False):
+    """Write a resume script per spec line; return [(script, tab name)] for the terminal to open."""
     live, reg = live_sessions(), registry_cwd()
     specs = []
-    for raw in sys.stdin:
+    for raw in lines:
         raw = raw.strip()
         if not raw or raw.startswith("#"):
             continue
@@ -256,11 +283,27 @@ def cmd_open(a):
         if not paths:
             print(f"skip {sid}: no transcript found")
             continue
-        info = {"path": paths[0], "first_cwd": summarize(paths[0])["first_cwd"]}
+        summary = summarize(paths[0])
+        info = {"path": paths[0], "first_cwd": summary["first_cwd"]}
         cwd = project_dir(sid, info, reg)
-        specs.append((launcher(sid, cwd, mode == "kick", prompt_file), name or sid[:8]))
+        kick = mode == "kick" and allow_kick
+        if mode == "kick" and not allow_kick:
+            print(f"note {sid[:8]}: kick needs --kick (or \"auto_kick\": true in {LENS_CONFIG}); resuming idle")
+        perm = permission_flag(summary.get("permission_mode"), skip)
+        specs.append((launcher(sid, cwd, kick, prompt_file, perm), name or sid[:8]))
         remember_name(sid, name or sid[:8])
-        print(f"open {sid[:8]}  {name:30s} {'kick' if mode == 'kick' else 'idle'}  {cwd}")
+        print(f"open {sid[:8]}  {name:30s} {'kick' if kick else 'idle'}  {perm.strip() or 'default permissions'}  {cwd}")
+    return specs
+
+
+def cmd_open(a):
+    prompt_file = a.prompt_file or os.path.join(STATE, "kickoff.txt")
+    if not a.prompt_file:
+        os.makedirs(STATE, exist_ok=True)
+        open(prompt_file, "w").write(DEFAULT_PROMPT + "\n")
+    cfg = config()
+    specs = plan_open(sys.stdin, prompt_file, skip=a.skip_permissions or cfg.get("skip_permissions") is True,
+                      allow_kick=a.kick or cfg.get("auto_kick") is True)
     if specs:
         (open_wezterm if a.terminal == "wezterm" else open_iterm)(specs)
         if a.terminal != "wezterm":
@@ -335,16 +378,21 @@ def cmd_keep_names(a):
         print(f"{keep_names_once(verbose=True)} tab(s) renamed")
         return
     while True:  # backup only: the profile has no triggers, so iTerm no longer retitles tabs "Chat"
-        try:
-            keep_names_once()
-            if not a.no_overwatch:
-                overwatch_open()  # reopen Overwatch unless it was closed on purpose
-            if time.time() - _last_publish[0] >= 300:
-                _last_publish[0] = time.time()
-                publish_once()
-        except Exception:
-            pass
+        keeper_tick(a)
         time.sleep(a.every)
+
+
+def keeper_tick(a):
+    """One keeper pass: tab names, Overwatch (only when enabled), and the 5-minute publish."""
+    try:
+        keep_names_once()
+        if not a.no_overwatch and overwatch_enabled():
+            overwatch_open()  # reopen Overwatch: it is enabled and was not disabled since
+        if time.time() - _last_publish[0] >= 300:
+            _last_publish[0] = time.time()
+            publish_once()
+    except Exception:
+        pass
 
 
 def cmd_name(a):
@@ -354,9 +402,40 @@ def cmd_name(a):
 
 
 # ── overwatch: one session that watches every other session's asks and maps ──
-OVERWATCH_DIR = os.path.expanduser("~/src/github.com/USAREUR-AF")  # must be a folder Claude Code trusts; override with SESSION_RECOVER_OVERWATCH_DIR
-OVERWATCH_CLOSED = os.path.join(STATE, "overwatch.closed")
+OVERWATCH_DIR = os.path.join(HOME, ".claude", "overwatch")  # override: SESSION_RECOVER_OVERWATCH_DIR or "overwatch_dir"
+OVERWATCH_CLOSED = os.path.join(STATE, "overwatch.closed")    # written by disable/close; wins over everything
+OVERWATCH_ENABLED = os.path.join(STATE, "overwatch.enabled")  # written by enable
 OVERWATCH_NAME = "◉ OVERWATCH"
+
+
+def overwatch_enabled():
+    """Opt-in: enabled by `overwatch enable` or "overwatch": true, and never after `overwatch disable`."""
+    if os.path.exists(OVERWATCH_CLOSED):
+        return False
+    return os.path.exists(OVERWATCH_ENABLED) or config().get("overwatch") is True
+
+
+def overwatch_dir():
+    cfg = config()
+    d = os.environ.get("SESSION_RECOVER_OVERWATCH_DIR") or cfg.get("overwatch_dir") or OVERWATCH_DIR
+    return os.path.expanduser(str(d))
+
+
+def write_overwatch_script():
+    d = overwatch_dir()
+    os.makedirs(d, exist_ok=True)
+    os.makedirs(STATE, exist_ok=True)
+    perm = permission_flag(None, config().get("skip_permissions") is True)
+    script = os.path.join(STATE, "overwatch.sh")
+    with open(script, "w") as f:
+        f.write("#!/bin/bash -l\n"
+                "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
+                "export GOAT_COLDSTART=off AGENT_COLDSTART=off\n"
+                f"cd {shlex.quote(d)} || cd ~\n"
+                f"claude{perm} --name overwatch '/lens overwatch'\n"
+                "exec bash -l\n")
+    os.chmod(script, 0o755)
+    return script
 
 
 def overwatch_running():
@@ -379,26 +458,15 @@ def _overwatch_tab():
 
 
 def overwatch_open(force=False):
-    if force and os.path.exists(OVERWATCH_CLOSED):
-        os.remove(OVERWATCH_CLOSED)
-    if os.path.exists(OVERWATCH_CLOSED) or overwatch_running():
+    """Open Overwatch if it is not running. The keeper calls this only while enabled; force opens it once by hand."""
+    if (not force and os.path.exists(OVERWATCH_CLOSED)) or overwatch_running():
         return False
     if not os.path.isdir("/Applications/iTerm.app"):
         return False
     if not force and time.time() - _last_attempt[0] < 120:  # at most one attempt every 2 minutes
         return False
     _last_attempt[0] = time.time()
-    d = os.environ.get("SESSION_RECOVER_OVERWATCH_DIR", OVERWATCH_DIR)
-    os.makedirs(STATE, exist_ok=True)
-    script = os.path.join(STATE, "overwatch.sh")
-    with open(script, "w") as f:
-        f.write("#!/bin/bash -l\n"
-                "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
-                "export GOAT_COLDSTART=off AGENT_COLDSTART=off\n"
-                f"cd {shlex.quote(d)} || cd ~\n"
-                "claude --dangerously-skip-permissions --name overwatch '/lens overwatch'\n"
-                "exec bash -l\n")
-    os.chmod(script, 0o755)
+    script = write_overwatch_script()
     remember_name("overwatch", OVERWATCH_NAME)
     existing = _overwatch_tab()
     if existing:  # the tab is there but Claude is not running in it: restart Claude in that tab, never a second tab
@@ -422,27 +490,35 @@ def overwatch_open(force=False):
 
 
 def cmd_overwatch(a):
-    if a.action == "close":
-        os.makedirs(STATE, exist_ok=True)
+    os.makedirs(STATE, exist_ok=True)
+    if a.action in ("disable", "close"):
+        if os.path.exists(OVERWATCH_ENABLED):
+            os.remove(OVERWATCH_ENABLED)
         open(OVERWATCH_CLOSED, "w").write(time.strftime("%Y-%m-%dT%H:%M:%S"))
-        print("Overwatch closed on purpose; it will not reopen until `session-recover overwatch open`.")
+        print("Overwatch disabled: the keeper will not reopen it. Close its tab if it is open; "
+              "`session-recover overwatch enable` turns it back on.")
+    elif a.action == "enable":
+        if os.path.exists(OVERWATCH_CLOSED):
+            os.remove(OVERWATCH_CLOSED)
+        open(OVERWATCH_ENABLED, "w").write(time.strftime("%Y-%m-%dT%H:%M:%S"))
+        opened = overwatch_open(force=True)
+        print("Overwatch enabled; the keeper reopens it while it is enabled. " + ("Opened." if opened else
+              "Already running." if overwatch_running() else "Could not open it now (needs iTerm2)."))
     elif a.action == "open":
         print("opened" if overwatch_open(force=True) else ("already running" if overwatch_running() else "could not open"))
     else:
-        state = "closed on purpose" if os.path.exists(OVERWATCH_CLOSED) else ("running" if overwatch_running() else "not running (the keeper reopens it)")
-        print(f"Overwatch: {state}")
+        running = "running" if overwatch_running() else "not running"
+        state = ("disabled" if os.path.exists(OVERWATCH_CLOSED) else
+                 "enabled (the keeper reopens it)" if overwatch_enabled() else "off (opt-in: `session-recover overwatch enable`)")
+        print(f"Overwatch: {state}; {running}")
 
 
 # ── publish: report this computer's live sessions on the lens bus so any Overwatch sees them ──
-LENS_CONFIG = os.path.join(HOME, ".claude", "lens", "config.json")
 PUBLISHED = os.path.join(STATE, "published.json")
 
 
 def lens_bus():
-    try:
-        return json.load(open(LENS_CONFIG)).get("bus")
-    except Exception:
-        return None
+    return config().get("bus")
 
 
 def machine_name():
@@ -548,6 +624,9 @@ def main():
     o = sub.add_parser("open")
     o.add_argument("--terminal", choices=["iterm", "wezterm"], default="iterm")
     o.add_argument("--prompt-file")
+    o.add_argument("--kick", action="store_true", help="send the restart prompt to the sessions marked kick")
+    o.add_argument("--skip-permissions", action="store_true",
+                   help="resume with --dangerously-skip-permissions instead of the recorded permission mode")
     sub.add_parser("live")
     k = sub.add_parser("keep-names")
     k.add_argument("--every", type=float, default=5)
@@ -557,7 +636,7 @@ def main():
     pb.add_argument("--loop", action="store_true")
     pb.add_argument("--every", type=float, default=300)
     ow = sub.add_parser("overwatch")
-    ow.add_argument("action", nargs="?", default="status", choices=["status", "open", "close"])
+    ow.add_argument("action", nargs="?", default="status", choices=["status", "enable", "disable", "open", "close"])
     nm = sub.add_parser("name")
     nm.add_argument("session")
     nm.add_argument("name")
