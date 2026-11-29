@@ -158,7 +158,9 @@ Return ONLY JSON, no prose, with these keys:
    {"class": "design" (a significant design or architecture choice) | "accountability" (a choice a human must own: people, money, access, production, legal, irreversible or outward-facing actions) | "default" (has a clear best-practice answer; the agent proceeds with it unless the operator objects),
     "title": the choice as a short question (max 90 chars),
     "why": one sentence on what hinges on it,
-    "options": 2-4 of {"name": max 8 words, "consequence": one sentence on what choosing it leads to, "tags": any of ["shortcut" (faster now, not the best end state), "durable" (best lasting outcome, costs more time or effort), "risk-live" (risk to a live or production environment), "risk-deps" (risk to interdependent components or services)], "tag_why": {"<tag>": one line naming the concrete mechanism behind that tag, for EVERY tag given (e.g. "risk-deps": "a broken line in ~/.bash_profile breaks every new shell")}; use a risk tag only when you can name such a mechanism, otherwise leave it out, "tradeoffs": 0-2 short free-text trade-offs that the tags do not capture (e.g. "faster reads vs a second system to run"), "recommended": true for exactly one},
+    "options": 2-4 of {"name": max 8 words, "consequence": one sentence on what choosing it leads to, "tags": any of ["shortcut" (faster now, not the best end state), "durable" (best lasting outcome, costs more time or effort), "risk-live" (risk to a live or production environment), "risk-deps" (risk to interdependent components or services)], "tag_why": {"<tag>": one line naming the concrete mechanism behind that tag}, "tag_fix": {"<risk tag>": one line naming the obvious mitigation or fix, or "none known"}.
+       Tags are OPTIONAL; most options get none. Use "risk-live" ONLY when the option acts on a running or production system (a deploy, a live host or device, production data) — never for git commits, branches or pull requests. Use "risk-deps" ONLY when you can name a specific running component that would break. If you cannot name the mechanism, leave the tag out,
+     "tradeoffs": 0-2 short free-text trade-offs that the tags do not capture (e.g. "faster reads vs a second system to run"), "recommended": true for exactly one},
     "asks_operator": true ONLY if an AGENT SAID event explicitly asks the operator to choose; else false,
     "if_silent": what happens if the operator says nothing (max 20 words)}}
 Never invent code or output that is not in the events. Prefer the deciding lines over boilerplate.
@@ -251,9 +253,10 @@ async function narrate($: any) {
         tags: Array.isArray(o?.tags) ? o.tags.filter((x: any) => TAGS.includes(x)) : [],
         tradeoffs: Array.isArray(o?.tradeoffs) ? o.tradeoffs.slice(0, 2).map((x: any) => clip(String(x), 90)) : [],
         tagWhy: o?.tag_why && typeof o.tag_why === 'object' ? Object.fromEntries(Object.entries(o.tag_why).filter(([k]) => TAGS.includes(k as DecisionTag)).map(([k, v]) => [k, clip(String(v), 110)])) : {},
+        tagFix: o?.tag_fix && typeof o.tag_fix === 'object' ? Object.fromEntries(Object.entries(o.tag_fix).filter(([k]) => TAGS.includes(k as DecisionTag)).map(([k, v]) => [k, clip(String(v), 110)])) : {},
         recommended: !!o?.recommended,
       }))
-      for (const o of opts) o.tags = o.tags.filter(tg => !tg.startsWith('risk') || !!o.tagWhy?.[tg])
+      for (const o of opts) o.tags = o.tags.filter(tg => !tg.startsWith('risk') || (!!o.tagWhy?.[tg] && !(tg === 'risk-live' && /\b(commit|branch|pull request|PR|merge|push)\b/i.test(o.name) && !/deploy|prod|live|host|device|router/i.test(o.tagWhy?.[tg] ?? ''))))
       if (!opts.some(o => o.recommended) && opts[0]) opts[0].recommended = true
       const cls = ['design', 'accountability', 'default'].includes(dz.class) ? dz.class : 'design'
       const decId = `x${++seq}`
@@ -578,7 +581,7 @@ const EXAMPLE: Card[] = [
     why: 'Every API request reads the token, so this sets latency and what breaks if the cache is lost.',
     options: [
       { name: 'Database table with an index', consequence: 'One store to run and back up; adds about 2 ms per request.', tags: ['durable'], recommended: true },
-      { name: 'Redis with database fallback', consequence: 'Fastest reads, but a second system to run and a cache-invalidation path to get right.', tags: ['risk-deps'], tagWhy: { 'risk-deps': 'if Redis and the database disagree, every service reading tokens sees stale sessions' }, tradeoffs: ['~1 ms reads vs a second system to run and back up'], recommended: false },
+      { name: 'Redis with database fallback', consequence: 'Fastest reads, but a second system to run and a cache-invalidation path to get right.', tags: ['risk-deps'], tagWhy: { 'risk-deps': 'if Redis and the database disagree, every service reading tokens sees stale sessions' }, tagFix: { 'risk-deps': 'short TTLs and write-through to the database' }, tradeoffs: ['~1 ms reads vs a second system to run and back up'], recommended: false },
       { name: 'In-process memory cache', consequence: 'Ships today; tokens disagree across instances and vanish on restart.', tags: ['shortcut'], recommended: false },
     ],
     ifSilent: 'Proceeds with the indexed database table.',
@@ -589,7 +592,7 @@ const EXAMPLE: Card[] = [
     why: 'It locks the orders table for about 40 seconds.',
     options: [
       { name: 'Wait for the maintenance window', consequence: 'No customer impact; the fix ships Thursday.', tags: ['durable'], tradeoffs: ['two more days of the bug vs zero checkout failures'], recommended: true },
-      { name: 'Run it now', consequence: 'Fix ships tonight; checkout fails for anyone ordering during the lock.', tags: ['risk-live'], tagWhy: { 'risk-live': 'the migration locks the orders table on production for ~40 s' }, recommended: false },
+      { name: 'Run it now', consequence: 'Fix ships tonight; checkout fails for anyone ordering during the lock.', tags: ['risk-live'], tagWhy: { 'risk-live': 'the migration locks the orders table on production for ~40 s' }, tagFix: { 'risk-live': 'an online migration tool avoids the lock' }, recommended: false },
     ],
     ifSilent: 'Waits. Nothing touches production without your yes.',
   },
@@ -871,7 +874,7 @@ export const register: Register = on => {
           <Box key={`o${i}`} flexDirection="column">
             <Button key={`pick${i}`} hotkey={letters[i]} plain onPress={() => answerAsk($, sel, o.name)}>
               <Text color={o.recommended ? 'green' : undefined} bold>{letters[i]} {o.recommended ? '★ ' : ''}{o.name}</Text>
-              {o.tags.map(tg => <Text key={tg} color={tg === 'shortcut' ? 'yellow' : tg === 'durable' ? 'cyan' : 'red'}>  [{tg === 'risk-live' ? 'risk: live environment' : tg === 'risk-deps' ? 'risk: dependent services' : tg === 'shortcut' ? 'shortcut · not the best end state' : 'durable · costs more time'}{o.tagWhy?.[tg] ? `: ${o.tagWhy[tg]}` : ''}]</Text>)}
+              {o.tags.map(tg => <Text key={tg} color={tg === 'shortcut' ? 'yellow' : tg === 'durable' ? 'cyan' : 'red'}>  [{tg === 'risk-live' ? 'risk: live environment' : tg === 'risk-deps' ? 'risk: dependent services' : tg === 'shortcut' ? 'shortcut · not the best end state' : 'durable · costs more time'}{o.tagWhy?.[tg] ? `: ${o.tagWhy[tg]}` : ''}{tg.startsWith('risk') && o.tagFix?.[tg] ? ` · mitigation: ${o.tagFix[tg]}` : ''}]</Text>)}
             </Button>
             <Text dimColor>    → {o.consequence}</Text>
             {o.tradeoffs?.length ? <Text color="blue">    ⇄ {o.tradeoffs.join('  ·  ')}</Text> : null}
@@ -1025,7 +1028,7 @@ export const register: Register = on => {
               <Text>
                 <Text color={o.recommended ? 'green' : undefined} bold={o.recommended}>{o.recommended ? '★ ' : '  '}{o.name}</Text>
                 {o.recommended ? <Text color="green"> (recommended)</Text> : null}
-                {o.tags.map(tg => <Text key={tg} color={TAG[tg].c}>  [{TAG[tg].t}{o.tagWhy?.[tg] ? `: ${o.tagWhy[tg]}` : ''}]</Text>)}
+                {o.tags.map(tg => <Text key={tg} color={TAG[tg].c}>  [{TAG[tg].t}{o.tagWhy?.[tg] ? `: ${o.tagWhy[tg]}` : ''}{tg.startsWith('risk') && o.tagFix?.[tg] ? ` · mitigation: ${o.tagFix[tg]}` : ''}]</Text>)}
               </Text>
               <Text dimColor>    → {o.consequence}</Text>
               {o.tradeoffs?.length ? <Text color="blue">    ⇄ {o.tradeoffs.join('  ·  ')}</Text> : null}
