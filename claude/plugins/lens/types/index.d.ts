@@ -9,6 +9,7 @@ export type Card =
   | { id: string; kind: 'time'; at: number; rows: { label: string; ms: number; n: number }[] }
   | { id: string; kind: 'map'; at: number; map: WorkMap }
   | { id: string; kind: 'fleet'; at: number; sessions: SessionMap[]; inactive: boolean }
+  | { id: string; kind: 'overview'; at: number; sessions: (SessionMap & { host: string })[]; asks: number; summary: string }
   | { id: string; kind: 'decision'; at: number; cls: 'design' | 'accountability' | 'default'; title: string; why: string; options: DecisionOption[]; ifSilent: string; askId?: string; doc?: string }
   | { id: string; kind: 'diff'; at: number; path: string; diff: string; added: number; removed: number }
 export type Spent = { calls: number; input: number; output: number }
