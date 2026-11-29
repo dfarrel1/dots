@@ -32,11 +32,11 @@ writes the narration in the background, at most one card every 35 seconds.
 
 ## The band
 
-One line above the prompt in every session: mode; **step times**, one bar per recent tool call, oldest left and
-newest at the arrow, taller = slower (log scale), with the slowest named; the session's card count, and how many decisions across all sessions need you.
+One line above the prompt in every session, in plain words: mode, how many steps the session has run and how many
+failed, the slowest step and its time, the card count, and how many decisions across all sessions need you.
 
 ```
-◉ lens guide ┊ step times ▁▂▁▅▂▇▃▁→now · slowest 2m45s: npm test ┊ 7 cards ┊ ★ 1 needs you
+◉ lens guide ┊ 34 steps, 2 failed ┊ slowest: npm test 2m45s ┊ 7 cards ┊ ★ 2 need you
 ```
 
 ## Work maps

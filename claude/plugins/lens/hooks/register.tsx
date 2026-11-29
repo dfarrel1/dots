@@ -59,6 +59,7 @@ let latestPrompt = ''
 let lastIntent = ''
 let narrating = false
 let slowest = { ms: 0, label: '' }
+const steps = { n: 0, failed: 0 }
 const sources = new Map<string, string>() // card id -> the events digest it was written from
 let offeredWatch = false
 let tallyQueue: Spent[] = []
@@ -818,6 +819,8 @@ export const register: Register = on => {
       await update($, pulseAtom, xs => [...xs, ms].slice(-16))
       if (ms >= slowest.ms) slowest = { ms, label }
       const ok = !(ran && (ran.isError || ran.deny))
+      steps.n += 1
+      if (!ok) steps.failed += 1
       const out = String(ran?.text ?? ran?.deny ?? (ran?.result !== undefined ? JSON.stringify(ran.result) : ''))
       pending.push({ kind: 'tool', tool, label, input: inputFor(tool, e as any), ok, ms, out: clip(out, 3000) })
       if (pending.length > 60) pending.splice(0, pending.length - 60)
@@ -968,9 +971,9 @@ export const register: Register = on => {
       <Box>
         <Text color="blue" bold>◉ lens </Text>
         <Text dimColor>{mode} ┊ </Text>
-        {xs.length ? <Text><Text dimColor>step times </Text><Text color="cyan">{spark(xs)}</Text><Text dimColor>→now · slowest {dur(Math.max(...xs))}{slowLabel ? `: ${clip(slowLabel, 28)}` : ''} ┊ </Text></Text> : null}
+        {steps.n ? <Text><Text dimColor>{steps.n} steps{steps.failed ? '' : ' ┊ '}</Text>{steps.failed ? <Text color="red">, {steps.failed} failed</Text> : null}<Text dimColor>{steps.failed ? ' ┊ ' : ''}slowest: {clip(slowLabel || 'step', 28)} {dur(slowest.ms)} ┊ </Text></Text> : null}
         <Text dimColor>{n} cards ┊ </Text>
-        {asks ? <Text color="yellow" bold>★ {asks} needs you</Text> : <Text dimColor>☆ 0 needs you</Text>}
+        {asks ? <Text color="yellow" bold>★ {asks} need{asks === 1 ? 's' : ''} you</Text> : <Text dimColor>nothing needs you</Text>}
       </Box>
     )
   })
