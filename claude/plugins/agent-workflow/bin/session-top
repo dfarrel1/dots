@@ -10,7 +10,7 @@ Sessions are grouped by what they need: ◆ needs you (waiting on a question or 
 fold into one line per project (a shows them); sessions you named always show. Each session takes two lines: its name, computer, time since its last
 real exchange and the last 10 minutes of activity (█ working, ▁ idle), then its latest reply.
 
-Keys: ↑/↓ select · space expand to the last question and reply · o open its tab (this Mac, iTerm2)
+Keys: ↑/↓ select · space opens or closes a session (last question and reply) · o open its tab (this Mac, iTerm2)
       a all / recent · m one computer at a time · q quit
 
 Reads only local files and `ps` (and `ssh <host> session-top --json` for other computers); costs no
@@ -377,7 +377,7 @@ def ui(stdscr, hosts):
                 stdscr.addnstr(2 + i, 1, (t.ljust(W - 1) if a & curses.A_REVERSE else t)[1:], W - 2, a)
             else:
                 stdscr.addnstr(2 + i, 0, t.ljust(W - 1) if a & curses.A_REVERSE else t, W - 1, a)
-        stdscr.addnstr(H - 1, 0, " ↑↓ select   space expand   o open its tab   a all/recent   v summary   m computer   q quit ".ljust(W - 1), W - 1, curses.A_REVERSE)
+        stdscr.addnstr(H - 1, 0, " ↑↓ select   space open/close   o open its tab   a all/recent   v summary   m computer   q quit ".ljust(W - 1), W - 1, curses.A_REVERSE)
         stdscr.refresh()
         ch = stdscr.getch()
         if ch in (ord("q"), 27):
