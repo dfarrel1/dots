@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-# PreToolUse hook (always on) — refuse Bash commands that launch Docker Desktop
+# PreToolUse hook (opt-in) — refuse Bash commands that launch Docker Desktop
 # or a peer container VM (colima, lima, orbstack) on this machine.
+#
+# Off unless turned on, by the person or by the repo:
+#   AGENT_DOCKER_DESKTOP_GUARD=on in the environment (alias GOAT_DOCKER_DESKTOP_GUARD), or
+#   touch "${XDG_CONFIG_HOME:-$HOME/.config}/agent-workflow/docker-desktop-guard", or
+#   container_vm_guard: on in the repo's .claude/agent-workflow.yaml.
+# AGENT_DOCKER_DESKTOP_GUARD=off turns it off even where the file or marker turns it on.
 #
 # Refuses (Bash tool only):
 #   open -a Docker / open -a "Docker Desktop" / open ... Docker.app
@@ -33,7 +39,21 @@ if [ -z "$CMD" ]; then
   exit 0
 fi
 
-# Machine-wide opt-out (operator-set only; agents must not create it):
+# Opt-in: environment first, then the machine sentinel, then the repo's marker.
+GUARD="$(aw_env AGENT_DOCKER_DESKTOP_GUARD GOAT_DOCKER_DESKTOP_GUARD "")"
+if [ -z "$GUARD" ]; then
+  if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/agent-workflow/docker-desktop-guard" ]; then
+    GUARD=on
+  else
+    GUARD="$(aw_get container_vm_guard off)"
+  fi
+fi
+case "$(printf '%s' "$GUARD" | tr '[:upper:]' '[:lower:]')" in
+  on|1|true|yes) ;;
+  *) exit 0 ;;
+esac
+
+# Machine-wide opt-out when the guard is on (operator-set only; agents must not create it):
 #   touch "${XDG_CONFIG_HOME:-$HOME/.config}/agent-workflow/docker-desktop-allowed"
 # or AGENT_DOCKER_DESKTOP_OK=1 (alias GOAT_DOCKER_DESKTOP_OK=1) in the session
 # environment. AGENT_DOCKER_DESKTOP_SENTINELS adds more sentinel files

@@ -19,11 +19,11 @@ The plugin fires in every session in every repo. Its parts split in two:
 | Always on (every repo) | Only in repos carrying `.claude/agent-workflow.yaml` |
 |---|---|
 | destructive-git guard (refuses) | master-worktree write guard (refuses) |
-| container-VM launch guard (refuses) | master-worktree git guard (refuses) |
-| agent-reference guard on commits and PR bodies (refuses) | session-bus delivery |
-| cold start (`.claude/coldstart.md`) | handoff nudges (PreCompact, Stop, SessionEnd) |
+| container-VM launch guard (refuses; opt-in, see knobs) | master-worktree git guard (refuses) |
+| agent-reference guard on commits and PR bodies (refuses; opt-in, see knobs) | session-bus delivery |
+| cold start (marker in `~/.claude/state/coldstart/`, never a file the repo carries) | handoff nudges (PreCompact, Stop, SessionEnd) |
 | session-title rule | tracker context and release reminder |
-| temp-space sweep: finished sessions at start, a warning when disk is low, own dir at end (`scratch-sweep`) | |
+| temp-space sweep: sessions idle 72 h with no live process at start, a warning when disk is low, own dir at end only if opted in (`scratch-sweep`) | stash refusal in the destructive-git guard |
 
 Every hook does nothing when the repo's own `.claude/settings.json` still wires
 a hook of the same name, so a repo that carries its own copies is not served
@@ -37,10 +37,14 @@ Knobs are `AGENT_*`; the older `GOAT_*` names are accepted as aliases.
 | `AGENT_ALLOW_DESTRUCTIVE_GIT=1 <cmd>` | one-shot override of the destructive-git guard (in the command) |
 | `AGENT_ALLOW_MASTER_GIT_MUTATE=1 <cmd>` | one-shot override of the master-worktree git guard (in the command) |
 | `AGENT_ALLOW_DOCKER_DESKTOP=1 <cmd>` | one-shot override of the container-VM guard (in the command) |
+| `AGENT_ALLOW_AGENT_REFS=1 <cmd>` | one-shot override of the agent-reference guard (in the command) |
 | `AGENT_ALLOW_MASTER_WRITE=1` | session-wide override of the master-worktree write guard (set before `claude`) |
-| `AGENT_DOCKER_DESKTOP_OK=1`, or the file `~/.config/agent-workflow/docker-desktop-allowed` | machine-wide container-VM opt-out; `AGENT_DOCKER_DESKTOP_SENTINELS` lists more sentinel files |
-| `AGENT_COLDSTART=off` | no cold start |
-| `AGENT_SCRATCH_SWEEP=off`; `AGENT_SCRATCH_STALE_HOURS`, `AGENT_SCRATCH_DISK_MIN_GB`, `AGENT_SCRATCH_SELF_MAX_GB` | no temp-space sweep; its limits (12 h idle, 5 GB free, 2 GB per session) |
+| `AGENT_DOCKER_DESKTOP_GUARD=on`, or the file `~/.config/agent-workflow/docker-desktop-guard`, or `container_vm_guard: on` in the marker | turn the container-VM guard on (off by default); `=off` beats the file and the marker |
+| `AGENT_DOCKER_DESKTOP_OK=1`, or the file `~/.config/agent-workflow/docker-desktop-allowed` | with the guard on, machine-wide container-VM opt-out; `AGENT_DOCKER_DESKTOP_SENTINELS` lists more sentinel files |
+| `AGENT_REFERENCE_GUARD=on\|strict`, or `agent_refs: on\|strict` in the marker | turn the agent-reference guard on (off by default). `on` allows Claude Code's default `Co-Authored-By: Claude` trailer; `strict` refuses it too; `=off` beats the marker |
+| `AGENT_COLDSTART=off`; `AGENT_COLDSTART_DIR` | no cold start; where markers live (`~/.claude/state/coldstart`) |
+| `AGENT_SCRATCH_SWEEP=off`; `AGENT_SCRATCH_STALE_HOURS`, `AGENT_SCRATCH_DISK_MIN_GB`, `AGENT_SCRATCH_SELF_MAX_GB` | no temp-space sweep; its limits (72 h idle, 5 GB free, 2 GB per session) |
+| `AGENT_SCRATCH_REMOVE_ON_END=on` | remove a session's own temp dir when it ends (off by default, so `--resume` finds its scratchpad) |
 | `AGENT_CLOSEOUT_PROTOCOL=off` | `/closeout` skips itself |
 | `AGENT_BUS_INFO_CAP`, `AGENT_BUS_WARN_CAP`, `AGENT_BUS_CATCHUP_HOURS`, `AGENT_BUS_CATCHUP_TRUNC` | bus delivery limits (5, 8, 24, 300) |
 | `AGENT_GIT_HOOKS=off <git cmd>` | skip the dispatcher's own checks for one command |

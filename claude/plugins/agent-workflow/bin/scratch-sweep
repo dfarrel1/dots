@@ -6,11 +6,13 @@ background-task output). Nothing removes it, so assembled trees, clones and buil
 output pile up across sessions until the disk is full and every session's shell
 stops. Three commands, one per moment:
 
-  scratch-sweep stale  [--hours 12] [--except <session>] [--apply]
+  scratch-sweep stale  [--hours 72] [--except <session>] [--apply]
       Sessions whose transcript has not changed for --hours are over: remove their
-      directories. Dry run unless --apply.
+      directories. A session that still has a live process (a running claude for
+      that session id, or any process naming it) is never removed, however idle.
+      Dry run unless --apply.
   scratch-sweep session <session-id> [--project <slug>] [--apply]
-      Remove one session's directory (used when that session ends).
+      Remove one session's directory (used when that session ends, if the person opted in).
   scratch-sweep watch --session <id> --project <slug> [--disk-min-gb 5] [--self-max-gb 2] [--every-min 15]
       Print a hook JSON message when free disk is below --disk-min-gb or this
       session's own directory is over --self-max-gb; at most once per --every-min.
@@ -20,7 +22,7 @@ stops. Three commands, one per moment:
 The temp root is $CLAUDE_CODE_TMPDIR (else /tmp) + /claude-<uid>; --root overrides it.
 Transcripts are read from ~/.claude/projects/<project>/<session>.jsonl.
 """
-import argparse, json, os, shutil, sys, time
+import argparse, json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 
 GB = 1024 ** 3
@@ -60,6 +62,38 @@ def sessions(root: Path):
                 yield proj.name, s.name, s
 
 
+def pid_alive(pid) -> bool:
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except PermissionError:
+        return True  # exists, owned by someone else
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def live_sessions() -> set:
+    """Session ids with a live process: Claude Code's session registry
+    (<config>/sessions/<pid>.json) where the pid is alive, plus any running
+    process whose command line names a session id (claude --resume <id>, a
+    background task writing under that session's directory)."""
+    live = set()
+    reg = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
+    for f in reg.glob("*.json") if reg.is_dir() else []:
+        try:
+            d = json.loads(f.read_text())
+        except Exception:
+            continue
+        if d.get("sessionId") and pid_alive(d.get("pid")):
+            live.add(d["sessionId"])
+    try:
+        ps = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True, text=True, timeout=5).stdout
+        live.update(re.findall(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", ps))
+    except Exception:
+        pass
+    return live
+
+
 def last_active(project: str, sid: str, path: Path) -> float:
     t = transcripts() / project / f"{sid}.jsonl"
     try:
@@ -82,8 +116,9 @@ def free_gb(root: Path) -> float:
 
 def cmd_stale(a):
     root = tmp_root(a.root); now = time.time(); freed = 0; gone = []
+    live = live_sessions()
     for proj, sid, path in sessions(root):
-        if sid == a.except_:
+        if sid == a.except_ or sid in live:
             continue
         idle_h = (now - last_active(proj, sid, path)) / 3600
         if idle_h >= a.hours:
@@ -145,7 +180,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("stale"); s.add_argument("--hours", type=float, default=12)
+    s = sub.add_parser("stale"); s.add_argument("--hours", type=float, default=72)
     s.add_argument("--except", dest="except_", default=""); s.add_argument("--apply", action="store_true")
     s = sub.add_parser("session"); s.add_argument("session"); s.add_argument("--project", default="")
     s.add_argument("--apply", action="store_true")

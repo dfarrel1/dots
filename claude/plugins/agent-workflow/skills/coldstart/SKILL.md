@@ -26,7 +26,7 @@ read the baton. That is the marker.
 | Part | Where | What it does |
 |---|---|---|
 | Module | `coldstart` (agent-tools/bin; the plugin's `bin/coldstart`) | where the marker lives, its sections, `check` and `leave` |
-| Check and run | the plugin's SessionStart hook | no marker: exits in milliseconds; a marker: moves it to `.claude/coldstart.consumed/` first (it fires once), starts its `## Run` lines in the background, hands `## Then` to the session |
+| Check and run | the plugin's SessionStart hook | no marker: exits in milliseconds; a marker: moves it to `<sha>.consumed/` beside it first (it fires once), starts its `## Run` lines in the background, hands `## Then` to the session |
 | Leave behind | `coldstart leave [<repo>] < marker` | written by `/closeout` when work is unfinished, and by a session whose cold start could not finish |
 
 A repo that wires its own `session-start-coldstart.sh` keeps it; the plugin
@@ -51,8 +51,13 @@ hook then stays silent.
   its own checks.
 - `## Then` is for the session, not the operator: the operator does nothing.
 - State belongs in the baton commit, not the marker; the marker points at it.
-- The marker is `<repo>/.claude/coldstart.md`; keep `.claude/coldstart.md` and
-  `.claude/coldstart.consumed/` gitignored (`claude-adopt` adds the lines).
+- The marker lives outside the repo, at
+  `~/.claude/state/coldstart/<sha256 of the main checkout path>.md`
+  (`coldstart path` prints it; `AGENT_COLDSTART_DIR` moves the directory). Every
+  worktree of one repository shares it. Write it only with `coldstart leave`.
+- Cold start never runs a file the repo carries: an older
+  `<repo>/.claude/coldstart.md` is still read when git does not track it and you
+  own it; a tracked one is refused with a one-line notice and nothing runs.
 
 ## At the start of a session
 
