@@ -58,8 +58,11 @@ that went quiet with work unfinished.
 
 `/lens overview` (by request, usually in Overwatch) shows every session on every computer, grouped by computer: a
 progress bar of its mainline, the current step, active or idle for how long, its ETA, and a short written summary of
-what is moving, what is stuck and what needs you. Work maps travel between computers on an agent bus (abus) once one is
-set with `/lens bus <name>`; without one, the overview covers this computer.
+what is moving, what is stuck and what needs you. Work maps travel between computers on an agent bus (abus): the bus named in `~/.claude/lens/config.json`
+(`{"bus": "lens"}`), or `/lens bus <name>`. Use a bus of its own that no repository declares, so its traffic is never
+injected into sessions. Each computer also runs `session-recover publish` (the Mac keeper does it every 5 minutes; on
+Linux a user service), so every live session on every computer appears in the overview, with its full work map where
+lens has built one and a basic report (last prompt, last reply, idle time) otherwise.
 
 ## Overwatch
 

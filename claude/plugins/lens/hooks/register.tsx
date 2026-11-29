@@ -517,8 +517,27 @@ async function loadMaps($: any): Promise<SessionMap[]> {
 }
 // Cross-machine: maps and asks also travel on an agent bus (abus) when one is configured with /lens bus <name>.
 async function busArgs($: any): Promise<string[]> {
-  const b = (await $.store.get('bus')) as string | undefined
+  let b = (await $.store.get('bus')) as string | undefined
+  if (!b) {
+    try { b = JSON.parse(await $.fs.read(asksDir.replace(/\/asks$/, '/config.json'))).bus } catch {}
+  }
   return b ? ['--bus', b] : []
+}
+async function busSessions($: any): Promise<(SessionMap & { host: string })[]> {
+  const r = await sh($, ['abus', 'tail', ...(await busArgs($)), '--format', 'json', '--topic', 'lens-session'])
+  const latest = new Map<string, SessionMap & { host: string }>()
+  for (const line of r.stdout.split('\n')) {
+    try {
+      const env = JSON.parse(line)
+      const d = JSON.parse(env.msg)
+      if (!d?.sessionId) continue
+      const prev = latest.get(d.sessionId)
+      if (prev && prev.lastActive >= d.lastActive) continue
+      const now: MapItem = { name: clip(d.lastPrompt || d.lastSaid || 'session', 48), state: 'active' }
+      latest.set(d.sessionId, { mainline: [now], offshoots: [], sidequests: [], eta: '—', etaBasis: 'basic report (no work map yet)', sessionId: d.sessionId, session: d.session, machine: d.machine, updatedAt: d.lastActive, lastActive: d.lastActive, host: String(env.host || d.machine || '?') })
+    } catch {}
+  }
+  return [...latest.values()].filter(m => Date.now() - m.lastActive < 7 * 24 * 3600_000)
 }
 async function busPost($: any, topic: string, payload: unknown) {
   void sh($, ['abus', 'post', ...(await busArgs($)), '--topic', topic, '--level', 'info', JSON.stringify(payload)])
@@ -592,11 +611,16 @@ async function overviewCard($: any) {
   await sh($, ['mkdir', '-p', mapsDir()])
   await fillMissingMaps($)
   const local = (await loadMaps($)).map(m => ({ ...m, host: m.machine || 'this computer' }))
-  const remote = await busMaps($)
+  const remote = [...(await busSessions($)), ...(await busMaps($))]
   const byId = new Map<string, SessionMap & { host: string }>()
+  const basic = (m: SessionMap) => m.etaBasis === 'basic report (no work map yet)'
   for (const m of [...remote, ...local]) {
     const prev = byId.get(m.sessionId)
-    if (!prev || m.updatedAt > prev.updatedAt) byId.set(m.sessionId, m)
+    if (!prev) { byId.set(m.sessionId, m); continue }
+    const lastActive = Math.max(prev.lastActive, m.lastActive)
+    // a full work map beats a basic report; between two of a kind, the newer wins
+    const keep = basic(prev) !== basic(m) ? (basic(m) ? prev : m) : (m.updatedAt > prev.updatedAt ? m : prev)
+    byId.set(m.sessionId, { ...keep, lastActive })
   }
   const sessions = [...byId.values()].sort((a, b) => a.host.localeCompare(b.host) || b.lastActive - a.lastActive)
   const asks = (await read($, asksAtom)).length
