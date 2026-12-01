@@ -21,7 +21,8 @@ and MAXED with the reset time when a limit is at 100%. Read from the cache claud
 `claude -p /usage` at most every 10 minutes, in the background); never from the draw loop. Off with
 CLAUDE_ACCOUNTS=off or "accounts": false in the lens config. Under its heading, one line per agent bus
 ("bus team: last from desk-2 1m", from `claude-accounts bus`, cached at most every 2 minutes): warn colour when
-quiet past 15 minutes, alert colour past an hour; nothing when abus is absent.
+quiet past 15 minutes, alert colour past an hour; nothing when abus is absent. Other computers' bus lines follow,
+each under its name, from their copied account caches.
 
 Keys: ↑/↓ select · space opens or closes a session (last question and reply) · o open its tab (this Mac, iTerm2)
       a all / recent · m one computer at a time · u accounts · q quit
@@ -484,7 +485,12 @@ def ui(stdscr, hosts):
             ahead, alines = accounts_lines(accts.data, rows, me, now, W, (R, curses.A_DIM, curses.A_BOLD)) if accts.data else ([], [])
             lines.append(((" ACCOUNTS  usage " + " · ".join(ahead) + "   u hides")[: W - 1], curses.A_BOLD, False, None))
             # one line per agent bus: warn colour when quiet past 15 minutes, alert colour past an hour
-            lines += [(f"   {b['line']}"[: W - 1], R | curses.A_BOLD if b["level"] == "alert" else Y if b["level"] == "warn" else curses.A_DIM, False, None) for b in accts.bus]
+            # this computer's buses first, then each other computer's view of its own (from its copied cache)
+            blines = [("", b) for b in accts.bus] + [(d.get("machine", "?"), b) for d in accts.data if d.get("machine") != me for b in d.get("bus") or []]
+            for m, b in blines:
+                c = ACCT.bus_refresh(b, now)
+                attr = R | curses.A_BOLD if c["level"] == "alert" else Y if c["level"] == "warn" else curses.A_DIM
+                lines.append((((f"   {m}: " if m else "   ") + c["line"])[: W - 1], attr, False, None))
             lines += [(t, a, False, m) for t, a, m in alines]
         si = -1
         heads = {}  # machine -> its heading line, pinned at the top while that computer's rows scroll by
