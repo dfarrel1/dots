@@ -12,6 +12,7 @@ export type Card =
   | { id: string; kind: 'overview'; at: number; sessions: (SessionMap & { host: string })[]; asks: number; summary: string }
   | { id: string; kind: 'decision'; at: number; cls: 'design' | 'accountability' | 'default'; title: string; why: string; options: DecisionOption[]; ifSilent: string; askId?: string; doc?: string }
   | { id: string; kind: 'diff'; at: number; path: string; diff: string; added: number; removed: number }
+  | { id: string; kind: 'accounts'; at: number; machines: AcctMachine[] }
 export type Spent = { calls: number; input: number; output: number }
 export type DecisionTag = 'shortcut' | 'durable' | 'risk-live' | 'risk-deps'
 export type DecisionOption = { name: string; consequence: string; tags: DecisionTag[]; tagWhy?: Partial<Record<DecisionTag, string>>; tagFix?: Partial<Record<DecisionTag, string>>; tradeoffs?: string[]; recommended: boolean }
@@ -31,6 +32,12 @@ export type FileView = { path: string | null; view: 'key' | 'full'; offset: numb
 
 declare module 'claude-code' {
   interface PluginState {
-    lens: { cards: Shaped<Card[]>; mode: Mode; files: Shaped<FileRef[]>; fileView: Shaped<FileView>; keyParts: Shaped<Record<string, KeyRange[]>>; fileText: Shaped<Record<string, string>>; spent: Shaped<Spent>; asks: Shaped<Ask[]>; askView: Shaped<AskView>; pulse: Shaped<number[]>; prompts: Shaped<{ first: string; latest: string }> }
+    lens: { cards: Shaped<Card[]>; mode: Mode; files: Shaped<FileRef[]>; fileView: Shaped<FileView>; keyParts: Shaped<Record<string, KeyRange[]>>; fileText: Shaped<Record<string, string>>; spent: Shaped<Spent>; asks: Shaped<Ask[]>; askView: Shaped<AskView>; pulse: Shaped<number[]>; prompts: Shaped<{ first: string; latest: string }>; accounts: Shaped<AcctView> }
   }
 }
+// One computer's Claude accounts, as `claude-accounts --json` prints them (cache written by its collector).
+export type AcctLimit = { label: string; short: string; pct: number; resetAt: number | null; resetText: string }
+export type AcctUsage = { ok: boolean; limits?: AcctLimit[]; error?: string; stale?: boolean }
+export type Acct = { name: string; email: string; usage: AcctUsage; usageAt?: number | null }
+export type AcctMachine = { machine: string; host?: string; at: number; stale?: boolean; fetchError?: string; accounts: Acct[]; sessions?: { session: string; account: string }[] }
+export type AcctView = { at: number; machines: AcctMachine[]; missing: boolean }

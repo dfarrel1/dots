@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+"""claude-accounts: which Claude accounts each computer has, which sessions use them, and their usage limits.
+
+  claude-accounts             every computer's accounts, as text
+  claude-accounts --json      the same, as JSON (what lens shows)
+  claude-accounts here        this computer only, as JSON, with its live sessions (what other computers read)
+  claude-accounts collect     refresh the caches now if they are due (session-top and lens start this)
+
+Accounts on a computer: the default config folder (~/.claude) and every ~/.claude-acct-<name>/ folder; the
+name comes from the folder and the email from that folder's .claude.json (oauthAccount.emailAddress, nothing
+else is read). A session uses the account its process's CLAUDE_CONFIG_DIR names; unset means the default.
+
+Usage comes from `claude -p /usage` run once per account. That spawns a claude process and takes seconds, so
+only `collect` runs it: at most every 10 minutes, under a lock, in the background. Every view reads the cache:
+  ~/.claude/lens/accounts/<computer>.json     one file per computer (this one, and copies fetched from the
+                                              computers in "machines" of ~/.claude/lens/config.json over ssh)
+A computer with several ssh names (one on the home network, one elsewhere) lists them in the config,
+tried in order: "routes": {"<machine>": ["<alias>", "<alias>"]}; session-top uses the same list.
+A cache older than 30 minutes is shown as stale. Off switch: CLAUDE_ACCOUNTS=off, or "accounts": false in
+~/.claude/lens/config.json. Defined in dfarrel1/dots claude/plugins/agent-workflow/bin/claude-accounts.
+"""
+import glob, json, os, re, shlex, socket, subprocess, sys, time
+
+HOME = os.path.expanduser("~")
+LENS = os.path.join(HOME, ".claude", "lens")
+CACHE_DIR = os.path.join(LENS, "accounts")
+LOCK = os.path.join(CACHE_DIR, ".lock")
+CONFIG = os.path.join(LENS, "config.json")
+SELF = os.path.abspath(__file__)
+USAGE_EVERY_S = 10 * 60    # local `/usage` refresh
+REMOTE_EVERY_S = 2 * 60    # copy of another computer's cache (cheap: it prints a file)
+LOCK_S = 5 * 60            # a lock younger than this means a collector is running
+STALE_S = 30 * 60
+
+
+def config():
+    try:
+        return json.load(open(CONFIG))
+    except Exception:
+        return {}
+
+
+def enabled():
+    return os.environ.get("CLAUDE_ACCOUNTS", "").lower() not in ("off", "0", "false", "no") and config().get("accounts", True) is not False
+
+
+def machine_name():
+    try:
+        for line in open(os.path.join(HOME, ".config", "agent-bus", "config.yaml")):
+            if line.startswith("machine:"):
+                return line.split(":", 1)[1].strip()
+    except Exception:
+        pass
+    return socket.gethostname().split(".")[0]
+
+
+# ── accounts ──
+
+def config_dirs():
+    """(name, folder) for the default account and every ~/.claude-acct-<name> folder."""
+    out = [("default", os.path.join(HOME, ".claude"))]
+    for d in sorted(glob.glob(os.path.join(HOME, ".claude-acct-*"))):
+        if os.path.isdir(d):
+            out.append((os.path.basename(d)[len(".claude-acct-"):], d))
+    return out
+
+
+def account_email(folder):
+    default = os.path.realpath(folder) == os.path.realpath(os.path.join(HOME, ".claude"))
+    for f in ([os.path.join(HOME, ".claude.json")] if default else []) + [os.path.join(folder, ".claude.json")]:
+        try:
+            return (json.load(open(f)).get("oauthAccount") or {}).get("emailAddress") or ""
+        except Exception:
+            continue
+    return ""
+
+
+def name_for_dir(path):
+    """The account name a CLAUDE_CONFIG_DIR value stands for."""
+    if not path:
+        return "default"
+    rp = os.path.realpath(os.path.expanduser(path))
+    for name, d in config_dirs():
+        if os.path.realpath(d) == rp:
+            return name
+    return os.path.basename(rp.rstrip("/")) or "default"
+
+
+_env_cache = {}
+
+
+def pid_config_dir(pid):
+    """CLAUDE_CONFIG_DIR of a running process ("" when unset), cached per pid (a process's environment is fixed)."""
+    pid = str(pid)
+    if pid in _env_cache:
+        return _env_cache[pid]
+    val = None
+    try:
+        raw = open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
+        val = next((x.split(b"=", 1)[1].decode() for x in raw if x.startswith(b"CLAUDE_CONFIG_DIR=")), "")
+    except FileNotFoundError:
+        try:
+            out = subprocess.run(["ps", "eww", "-o", "command=", "-p", pid], capture_output=True, text=True, timeout=3).stdout
+            m = re.search(r"(?:^|\s)CLAUDE_CONFIG_DIR=(\S+)", out)
+            val = m.group(1) if m else ("" if out.strip() else None)
+        except Exception:
+            val = None
+    except Exception:
+        val = None
+    if val is not None:
+        _env_cache[pid] = val
+    return val or ""
+
+
+def account_for_pid(pid, registry_dir=None):
+    d = pid_config_dir(pid)
+    if not d and registry_dir:  # no readable environment: the registry folder it registered in
+        d = os.path.dirname(registry_dir)
+    return name_for_dir(d)
+
+
+def live_sessions():
+    """[{session, account}] for every live session on this computer."""
+    try:
+        names = json.load(open(os.path.join(HOME, ".claude", "session-recover", "tab-names.json")))
+    except Exception:
+        names = {}
+    seen, out = set(), []
+    for _, d in config_dirs():
+        for f in glob.glob(os.path.join(d, "sessions", "*.json")):
+            try:
+                s = json.load(open(f))
+                pid, sid = s.get("pid"), s.get("sessionId")
+                if not sid or sid in seen:
+                    continue
+                os.kill(int(pid), 0)
+            except Exception:
+                continue
+            seen.add(sid)
+            wt = re.search(r"/\.claude/worktrees/([^/]+)", s.get("cwd") or "")
+            label = names.get(sid) or s.get("name") or (wt.group(1) if wt else "") or os.path.basename(s.get("cwd") or "") or sid[:8]
+            out.append({"session": label, "sessionId": sid, "account": account_for_pid(pid, os.path.dirname(f))})
+    return out
+
+
+# ── usage ──
+
+LIMIT_LINE = re.compile(r"^\s*(Current [^:]+):\s*(\d+(?:\.\d+)?)%\s*used(.*)$", re.I | re.M)
+RESET = re.compile(r"resets\s+(?:(?P<mon>[A-Z][a-z]{2,8})\.?\s+(?P<day>\d{1,2})(?:,|\s+at)?\s+)?(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>am|pm)?\s*(?:\((?P<tz>[^)]+)\))?", re.I)
+MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+
+def short_label(label):
+    """'Current session' -> '5h', 'Current week (all models)' -> 'week', 'Current week (X)' -> 'week X'."""
+    lab = label.lower()
+    m = re.match(r"current week\s*\(([^)]+)\)", lab)
+    if lab.startswith("current session"):
+        return "5h"
+    if m:
+        return "week" if m.group(1).strip() == "all models" else "week " + re.search(r"\(([^)]+)\)", label).group(1).strip()
+    return label.replace("Current ", "")
+
+
+def reset_epoch(text, now=None):
+    """Epoch seconds of a 'resets Dec 1 at 4:59pm (Europe/Berlin)' phrase, or None."""
+    m = RESET.search(text or "")
+    if not m:
+        return None
+    from datetime import datetime, timedelta
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(m.group("tz").strip()) if m.group("tz") else None
+    except Exception:
+        tz = None
+    now = now or time.time()
+    base = datetime.fromtimestamp(now, tz) if tz else datetime.fromtimestamp(now)
+    h, mi = int(m.group("h")), int(m.group("m") or 0)
+    ap = (m.group("ap") or "").lower()
+    if ap == "pm" and h < 12:
+        h += 12
+    if ap == "am" and h == 12:
+        h = 0
+    try:
+        if m.group("mon"):
+            mon = MONTHS.get(m.group("mon")[:3].lower())
+            if not mon:
+                return None
+            dt = base.replace(month=mon, day=int(m.group("day")), hour=h, minute=mi, second=0, microsecond=0)
+            if dt.timestamp() < now - 180 * 86400:  # "Jan 2" read in December means next year
+                dt = dt.replace(year=dt.year + 1)
+        else:
+            dt = base.replace(hour=h, minute=mi, second=0, microsecond=0)
+            if dt.timestamp() < now - 60:
+                dt += timedelta(days=1)
+        return int(dt.timestamp())
+    except Exception:
+        return None
+
+
+def parse_usage(text, now=None):
+    limits = []
+    for label, pct, rest in LIMIT_LINE.findall(text or ""):
+        r = re.search(r"resets.*", rest)
+        limits.append({"label": label.strip(), "short": short_label(label.strip()), "pct": float(pct),
+                       "resetText": r.group(0).strip() if r else "", "resetAt": reset_epoch(rest, now)})
+    return limits
+
+
+def claude_bin():
+    """claude from CLAUDE_BIN, PATH, or the usual install folders (an ssh command gets a bare PATH)."""
+    import shutil
+    for c in [os.environ.get("CLAUDE_BIN"), shutil.which("claude"), os.path.join(HOME, ".local", "bin", "claude"),
+              os.path.join(HOME, ".claude", "local", "claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]:
+        if c and os.access(c, os.X_OK):
+            return c
+    return "claude"
+
+
+def run_usage(name, folder, timeout=90):
+    env = dict(os.environ)
+    env.pop("ANTHROPIC_API_KEY", None)  # otherwise it reports API-key usage, not the subscription's
+    env.pop("CLAUDECODE", None)
+    if name == "default":  # the default account is the one with no CLAUDE_CONFIG_DIR at all
+        env.pop("CLAUDE_CONFIG_DIR", None)
+    else:
+        env["CLAUDE_CONFIG_DIR"] = folder
+    work = os.path.join(CACHE_DIR, "probe")  # an empty folder: no project settings, nothing to trust
+    os.makedirs(work, exist_ok=True)
+    try:
+        r = subprocess.run([claude_bin(), "-p", "/usage", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "project"],
+                           cwd=work, env=env, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        limits = parse_usage(r.stdout)
+        if limits:
+            return {"ok": True, "limits": limits}
+        lines = [l for l in (r.stdout + r.stderr).splitlines() if l.strip() and "Permission allow rule" not in l]
+        return {"ok": False, "error": (lines[-1] if lines else f"exit {r.returncode}")[:100]}
+    except FileNotFoundError:
+        return {"ok": False, "error": "claude not on PATH"}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "usage timed out"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:100]}
+
+
+# ── caches ──
+
+def age(path):
+    try:
+        return time.time() - os.path.getmtime(path)
+    except Exception:
+        return float("inf")
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
+
+
+def local_file():
+    return os.path.join(CACHE_DIR, machine_name() + ".json")
+
+
+def collect_local():
+    me, prev = machine_name(), {}
+    try:
+        prev = {a["name"]: a for a in json.load(open(local_file())).get("accounts", [])}
+    except Exception:
+        pass
+    accounts = []
+    for name, folder in config_dirs():
+        u = run_usage(name, folder)
+        if not u["ok"] and prev.get(name, {}).get("usage", {}).get("ok"):
+            u = {**prev[name]["usage"], "error": u["error"], "stale": True}  # keep the last good reading, marked
+        accounts.append({"name": name, "email": account_email(folder), "usage": u, "usageAt": time.time() if u["ok"] and not u.get("stale") else prev.get(name, {}).get("usageAt")})
+    write_json(local_file(), {"machine": me, "at": time.time(), "accounts": accounts})
+
+
+def remote_cmd(host):
+    env = os.environ.get("CLAUDE_ACCOUNTS_REMOTE_CMD")
+    if env:
+        return env
+    cfg = config().get("accounts_remote_cmd")
+    if isinstance(cfg, dict):
+        cfg = cfg.get(host)
+    if isinstance(cfg, str) and cfg.strip():
+        return cfg
+    rel = os.path.relpath(SELF, HOME)
+    here = f'"$HOME"/{shlex.quote(rel)}' if not rel.startswith("..") else shlex.quote(SELF)
+    return f"if command -v claude-accounts >/dev/null 2>&1; then claude-accounts here; else python3 {here} here; fi"
+
+
+def routes(host):
+    """The ssh names to try for a machine, in order: "routes" in the lens config, else the machine name itself."""
+    r = config().get("routes")
+    r = r.get(host) if isinstance(r, dict) else None
+    if isinstance(r, str):
+        r = [r]
+    return [a for a in r if isinstance(a, str) and a] if isinstance(r, list) and r else [host]
+
+
+def ssh_run(host, cmd, timeout=25):
+    """Run cmd on a machine through the first of its routes that connects; returns (result, alias) or raises."""
+    err = "no route"
+    for alias in routes(host):
+        try:
+            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=4", alias, cmd],
+                               capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            err = f"{alias}: timed out"
+            continue
+        if r.returncode == 255:  # ssh itself failed (name, connect, auth): try the next route
+            err = (r.stderr.strip().splitlines() or [f"{alias}: ssh failed"])[-1]
+            continue
+        return r, alias
+    raise RuntimeError(err)
+
+
+def collect_remote(host):
+    path = os.path.join(CACHE_DIR, host + ".json")
+    try:
+        r, _ = ssh_run(host, remote_cmd(host))
+        d = json.loads(r.stdout) if r.returncode == 0 else None
+        if not isinstance(d, dict):
+            raise RuntimeError((r.stderr.strip().splitlines() or [f"ssh exit {r.returncode}"])[-1])
+        d.setdefault("machine", host)
+        d["host"], d["fetchedAt"] = host, time.time()
+        write_json(path, d)
+    except Exception as e:
+        try:
+            d = json.load(open(path))
+        except Exception:
+            d = {"machine": host, "host": host, "accounts": []}
+        d["fetchError"], d["fetchTriedAt"] = str(e)[:80], time.time()
+        write_json(path, d)  # keeps the last copy; its own "at" still says how old the usage is
+
+
+def hosts():
+    return [h for h in config().get("machines", []) if isinstance(h, str) and h and h != machine_name()]
+
+
+def due():
+    if age(LOCK) < LOCK_S:
+        return False
+    if age(local_file()) >= USAGE_EVERY_S:
+        return True
+    return any(age(os.path.join(CACHE_DIR, h + ".json")) >= REMOTE_EVERY_S for h in hosts())
+
+
+def collect(force=False):
+    if not enabled() or (not force and not due()):
+        return
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    if age(LOCK) < LOCK_S:
+        return
+    with open(LOCK, "w") as f:
+        f.write(str(os.getpid()))
+    try:
+        for h in hosts():
+            if force or age(os.path.join(CACHE_DIR, h + ".json")) >= REMOTE_EVERY_S:
+                collect_remote(h)
+        if force or age(local_file()) >= USAGE_EVERY_S:
+            collect_local()
+    finally:
+        try:
+            os.remove(LOCK)
+        except Exception:
+            pass
+
+
+def kick():
+    """Start a collector in the background when one is due; returns at once."""
+    if enabled() and due():
+        subprocess.Popen([sys.executable, SELF, "collect"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def here():
+    """This computer's cache plus its live sessions."""
+    try:
+        d = json.load(open(local_file()))
+    except Exception:
+        d = {"machine": machine_name(), "at": 0, "accounts": [{"name": n, "email": account_email(f), "usage": {"ok": False, "error": "not collected yet"}} for n, f in config_dirs()]}
+    d["sessions"] = live_sessions()
+    d["machine"] = machine_name()
+    return d
+
+
+def everything():
+    """Every computer's cache: this one with live sessions, the others as last fetched."""
+    me = machine_name()
+    out = [here()]
+    for f in sorted(glob.glob(os.path.join(CACHE_DIR, "*.json"))):
+        if os.path.basename(f)[:-5] == me:
+            continue
+        try:
+            out.append(json.load(open(f)))
+        except Exception:
+            pass
+    return out
+
+
+# ── text ──
+
+def until(t, now=None):
+    s = max(0, int(t - (now or time.time())))
+    return f"{s // 86400}d{(s % 86400) // 3600}h" if s >= 86400 else f"{s // 3600}h{(s % 3600) // 60:02d}m"
+
+
+def local_time(t, now=None):
+    now = now or time.time()
+    fmt = "%H:%M" if time.strftime("%Y%m%d", time.localtime(t)) == time.strftime("%Y%m%d", time.localtime(now)) else "%a %H:%M"
+    return time.strftime(fmt, time.localtime(t))
+
+
+def maxed(acct):
+    u = acct.get("usage") or {}
+    return [l for l in u.get("limits", []) if l.get("pct", 0) >= 100] if u.get("ok") else []
+
+
+def summarize(d, now=None):
+    """Lines of text for one computer (used by the text output; the views draw their own)."""
+    now = now or time.time()
+    a = now - (d.get("at") or 0)
+    head = f"{d.get('machine', '?')}  usage {int(a // 60)}m ago" if d.get("at") else f"{d.get('machine', '?')}  usage not collected yet"
+    if d.get("at") and a > STALE_S:
+        head += "  (stale)"
+    if d.get("fetchError"):
+        head += f"  (copy: {d['fetchError']})"
+    lines = [head]
+    by = {}
+    for s in d.get("sessions", []):
+        by.setdefault(s.get("account", "default"), []).append(s.get("session", "?"))
+    for acct in d.get("accounts", []):
+        u = acct.get("usage") or {}
+        if u.get("ok"):
+            parts = [f"{l['short']} {l['pct']:.0f}%" + (f" ↻{local_time(l['resetAt'], now)}" if l.get("resetAt") else "") for l in u["limits"]]
+        else:
+            parts = [f"usage unknown ({u.get('error', '')})"]
+        lines.append(f"  {acct['name']:<14} {acct.get('email', ''):<28} " + "   ".join(parts))
+        for l in maxed(acct):
+            lines.append(f"    MAXED {l['short']}: resets {local_time(l['resetAt'], now)} (in {until(l['resetAt'], now)})" if l.get("resetAt") else f"    MAXED {l['short']}: {l.get('resetText', '')}")
+        ss = by.get(acct["name"], [])
+        lines.append(f"    sessions: {', '.join(ss) if ss else 'none'}")
+    return lines
+
+
+def main(argv):
+    if "-h" in argv or "--help" in argv:
+        print(__doc__.strip())
+        return
+    if not enabled():
+        print("[]" if "--json" in argv or "here" in argv else "accounts view is off (CLAUDE_ACCOUNTS or \"accounts\" in lens config)")
+        return
+    if argv[:1] == ["collect"]:
+        collect(force="--force" in argv)
+        return
+    kick()
+    if argv[:1] == ["here"]:
+        print(json.dumps(here()))
+        return
+    data = everything()
+    if "--json" in argv:
+        now = time.time()
+        for d in data:
+            d["stale"] = not d.get("at") or now - d["at"] > STALE_S
+        print(json.dumps(data))
+        return
+    for d in data:
+        print("\n".join(summarize(d)))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
