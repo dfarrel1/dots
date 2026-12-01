@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Compare this copy of the skill with its source in a foremAIn checkout.
+
+Usage: drift-check FOREMAIN_DIR [REF]     (REF defaults to origin/main)
+
+The source is skills/unschmuckify/ at REF. Every file under references/ must match byte for byte.
+SKILL.md must match with its "## Scan" section removed on both sides: the scan is a Python script
+here and the `foremain prose scan` command there. Exits 0 when the copies match, 1 on drift, 2 when
+the source cannot be read.
+"""
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILL = os.path.normpath(os.path.join(HERE, ".."))
+SRC = "skills/unschmuckify"
+
+
+def git(repo, *args):
+    r = subprocess.run(["git", "-C", repo, *args], capture_output=True)
+    return r.returncode, r.stdout
+
+
+def without_scan(text):
+    out, skip = [], False
+    for line in text.splitlines(keepends=True):
+        if line.startswith("## "):
+            skip = line.startswith("## Scan")
+        if not skip:
+            out.append(line)
+    return "".join(out)
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if len(argv) >= 2 else 2
+    repo, ref = argv[1], (argv[2] if len(argv) > 2 else "origin/main")
+    rc, listing = git(repo, "ls-tree", "-r", "--name-only", ref, SRC)
+    names = [n for n in listing.decode().splitlines() if n]
+    if rc != 0 or not names:
+        print(f"drift-check: no {SRC}/ at {ref} in {repo}")
+        return 2
+    src = {n[len(SRC) + 1:] for n in names}
+    here = {os.path.relpath(os.path.join(d, f), SKILL)
+            for d, _, fs in os.walk(SKILL) for f in fs}
+    here = {p for p in here if not p.startswith("scripts/") and p != "SOURCE.md"}
+    drift = []
+    for p in sorted(src | here):
+        if p not in here:
+            drift.append(f"missing here: {p}")
+            continue
+        if p not in src:
+            drift.append(f"not in source: {p}")
+            continue
+        _, theirs = git(repo, "show", f"{ref}:{SRC}/{p}")
+        with open(os.path.join(SKILL, p), "rb") as f:
+            ours = f.read()
+        if p == "SKILL.md":
+            same = without_scan(ours.decode()) == without_scan(theirs.decode())
+        else:
+            same = ours == theirs
+        if not same:
+            drift.append(f"differs: {p}")
+    for d in drift:
+        print(f"drift-check: {d}")
+    if drift:
+        print(f"drift-check: {len(drift)} file(s) differ from {ref}; copy them from the source")
+        return 1
+    print(f"drift-check: matches {SRC}/ at {ref}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
