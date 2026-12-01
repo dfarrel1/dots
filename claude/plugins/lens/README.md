@@ -11,13 +11,16 @@ writes the narration in the background, at most one card every 35 seconds.
 
 | Command | What you see |
 |---|---|
-| `/lens guide` (default) | Narrated cards: a headline naming the file or command, one or two sentences of insight, an evidence label, the deciding lines as syntax-highlighted code, and a **Concept** line that teaches the idea underneath. Every six cards, an **Intent check**: the goal restated from your prompts, how the recent work serves it, and what is unverified or missing. |
+| `/lens guide` (default) | Narrated cards, one line each: the evidence glyph, a two-character code, the one fact, and `/lens more <code>` for the rest (insight, evidence, the deciding lines as highlighted code, and a **Concept** line). A card whose point is already in the agent's reply is not printed (a fixed word and number overlap test, no model call); `/lens list` still shows it, marked `(in reply)`. Every six cards, an **Intent check**, printed only when something is unverified or missing. |
 | `/lens watch` | A timed step log: `✓`/`✗` for every tool call with clock time and duration, the first error line on a failure, and a live timer in the status line for anything still running. |
 | `/lens both` | Both of the above. |
 | `/lens off` | Nothing. |
 | `/lens default <mode>` | The mode new sessions start in (`guide` unless set). The four commands above change only the current session. |
 | `/lens files` | A pane listing every file the session read or changed, newest first. Press its number to open it in **key parts** view: the important ranges, each with a one-line reason, and the rest collapsed. `m` switches to the full file, `j`/`k` scroll, `b` goes back, Esc closes. |
-| `/lens more [code]` | Expand a card by the two-character code shown on it (latest if omitted): the mechanism step by step, how to check it yourself, pitfalls, and a small diagram where one helps. Each card also has an **explain more** button. |
+| `/lens list` | The last 20 cards, one line each with its code, oldest first, and how many were not printed because the reply already said them. |
+| `/lens more [code]` | One card in full, by the code shown on it (latest if omitted). |
+| `/lens deeper [code]` | The narrator expands a card: the mechanism step by step, how to check it yourself, pitfalls, and a small diagram where one helps. |
+| `/lens cards compact\|full` | One line per card (the default) or the bordered boxes. Saved as `"cards"` in `~/.claude/lens/config.json`. |
 | `/lens example` | Sample output for the current mode. |
 | `/lens cost` | The narrator's token use in this session (Haiku calls, input and output tokens). |
 | `/lens persona <who is watching>` | Tunes the narration to the reader, for example `/lens persona a new team member who knows Python but not Kubernetes`. |
@@ -36,8 +39,10 @@ One line above the prompt in every session, in plain words: mode, how many steps
 failed, the slowest step and its time, the card count, and how many decisions across all sessions need you.
 
 ```
-◉ lens guide ┊ 34 steps, 2 failed ┊ slowest: npm test 2m45s ┊ 7 cards ┊ ★ 2 need you
+◉ lens guide ┊ ★ 2 need you · /needs shows it ┊ 7 cards · /lens list ┊ 34 steps, 2 failed ┊ slowest: npm test 2m45s
 ```
+
+Every line lens prints is cut to the terminal width with `…`, so a burst of output cannot wrap and misdraw it.
 
 ## Art and charts
 
@@ -50,21 +55,24 @@ failed, the slowest step and its time, the card count, and how many decisions ac
   carry information about your work say **▤ data:** and where it comes from. The same packs work in
   any terminal through the `fun` command (`fun/README.md`).
 - **Where the time went:** horizontal bars of time spent reading code, editing, testing, building, git, network work,
-  running commands, waiting, messaging and status, and subagents, shown with each work map and with `/lens time`.
+  running commands, waiting, messaging and status, and subagents. One line on request (`/lens time`) or with the
+hourly work map; `/lens more <code>` shows the bars.
 - **Where the tokens went:** the same kinds of work, measured in tokens from the session's own transcript. Each model
   turn's usage goes to the tool calls that turn made, split evenly; a turn with no tool call is "thinking & replying".
   Each row shows its share of the weighted total and its context re-read (cache read), new input (input plus cache
   write) and output. Weighted = input + 1.25 x cache write + 0.1 x cache read + 5 x output. A headline line gives
   "doing the work" (editing, reading code, testing, building) against "overhead" (waiting and polling, git and PR
   housekeeping, bus and agent messaging, status and task writing); subagents' own transcripts are one extra row.
-  The transcript is read forward from a cursor, never re-read. Shown with each work map, with `/lens time`, and with
-  `/lens tokens` (`/lens tokens <session id or transcript path>` for another session).
+  The transcript is read forward from a cursor, never re-read. One line on request (`/lens tokens`, or
+  `/lens tokens <session id or transcript path>` for another session) or with the hourly work map; `/lens more <code>`
+  shows the table.
 
 ## Work maps
 
-Every 10 minutes or 8 cards, a **work map** of the session: the mainline steps (✓ done, ● active, ○ to do, ✗ blocked),
-offshoots that cropped up, parallel sidequests, progress bars, and an estimated finish with what it rests on.
-`/lens map` shows it now; `/lens map all` shows one line per active session; `/lens map inactive` lists sessions
+Every 10 minutes or 8 cards lens updates a **work map** of the session: the mainline steps (✓ done, ● active, ○ to do,
+✗ blocked), offshoots that cropped up, parallel sidequests, and an estimated finish with what it rests on. It prints at
+most once an hour unasked, one line per lane: `mainline 3/7 ● <current item>`. Finished items and items not touched
+in 24 hours leave the map. `/lens more <code>` shows the full map; `/lens map` shows it now; `/lens map all` shows one line per active session; `/lens map inactive` lists sessions
 that went quiet with work unfinished.
 
 ## Overview of everything

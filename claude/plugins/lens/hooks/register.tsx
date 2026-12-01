@@ -73,6 +73,49 @@ async function flushTally($: any) {
   const q = tallyQueue; tallyQueue = []
   await update($, spentAtom, s => q.reduce((a, b) => ({ calls: a.calls + b.calls, input: a.input + b.input, output: a.output + b.output }), s))
 }
+// Card style, from "cards" in ~/.claude/lens/config.json: compact (default) prints one line per card with its
+// details behind /lens more <code>; full prints the old bordered boxes.
+let cardStyle: 'compact' | 'full' = 'compact'
+let termCols = 80 // the terminal's width at the last draw: /lens list cuts its lines to it
+let lastSaid = '' // the agent's most recent visible reply: a card that repeats it is not printed
+const DIGEST_EVERY_MS = 60 * 60_000 // compact style: the work map, time and token lines at most this often unasked
+let lastDigestAt = Date.now()
+const DAY_MS = 24 * 3600_000
+
+// Terminal columns a string takes: emoji and other wide glyphs take two.
+const colsOf = (s: string) => [...s].reduce((a, ch) => a + (/\p{Extended_Pictographic}/u.test(ch) ? 2 : 1), 0)
+// Cut a string to w columns, ending in … when cut.
+function cut(s: string, w: number): string {
+  if (colsOf(s) <= w) return s
+  let out = '', n = 0
+  for (const ch of s) {
+    const c = colsOf(ch)
+    if (n + c > w - 1) break
+    out += ch; n += c
+  }
+  return out + '…'
+}
+
+// Does the reply already carry the card's point? A fixed word-overlap test, never a model call: most of the
+// headline's content words appear in the reply, or its key numbers do along with some of its words.
+const STOP = new Set('the and for with from into than then that this these those was were are been has have had will would can could should after before over under via per about which what when where who not but its out all now one two new'.split(' '))
+const stem = (w: string) => (w.length > 4 ? w.replace(/(ing|ed|es|s)$/, '') : w)
+const words = (s: string) => (s.toLowerCase().match(/[a-z0-9][a-z0-9._/#-]*[a-z0-9]/g) ?? []).filter(w => w.length >= 3 && !STOP.has(w)).map(stem)
+const keyNums = (s: string) => (s.match(/\d[\d.,:]*\d%?|\d%?/g) ?? []).filter(n => n.replace(/\D/g, '').length >= 2)
+function alreadySaid(headline: string, reply: string): boolean {
+  if (!reply.trim()) return false
+  const h = [...new Set(words(headline))]
+  if (h.length < 3) return false
+  const r = new Set(words(reply))
+  const overlap = h.filter(w => r.has(w)).length / h.length
+  if (overlap >= 0.6) return true
+  const ns = keyNums(headline)
+  return ns.length > 0 && ns.every(n => reply.includes(n)) && overlap >= 0.3
+}
+
+// Map items not touched in a day are stale: they leave the map and the narrator's view of it.
+const fresh = (items: MapItem[], now = Date.now()) => items.filter(i => now - (i.touched ?? now) < DAY_MS)
+
 let seq = 0
 // Card ids must stay unique across reloads (seq restarts on every reload; a reused id redraws the old row).
 const uid = () => `${Date.now().toString(36)}${(++seq).toString(36)}`
@@ -132,6 +175,8 @@ async function byCode($: any, code: string, kinds: string[]) {
   const want = code.toLowerCase()
   return list.find(c => codeOf(c.id) === want) ?? (/^\d+$/.test(want) && Number(want) <= 9 ? list[list.length - Number(want)] : undefined)
 }
+// Cards with a code that /lens list shows and /lens more prints in full.
+const LISTED: Card['kind'][] = ['beat', 'decision', 'intent', 'map', 'time', 'tokens']
 const WHERE = 'lens lives in dfarrel1/dots claude/plugins/lens (hooks/register.tsx draws everything; README "Changing lens"). To change it, tell any session: "change lens: <what you want>".'
 
 let lastPlace: any = null
@@ -249,7 +294,7 @@ async function narrate($: any) {
     const beatId = `b${uid()}`
     sources.set(beatId, eventsDigest(batch))
     if (sources.size > 80) sources.delete(sources.keys().next().value as string)
-    await addCard($, {
+    const beat: Card = {
       id: beatId,
       kind: 'beat',
       at: Date.now(),
@@ -258,7 +303,11 @@ async function narrate($: any) {
       evidence: ev,
       snippet: sn,
       concept: j.concept ? clip(String(j.concept), 300) : null,
-    })
+    }
+    const reply = [lastSaid, ...batch.filter(x => x.kind === 'say').map(x => (x as any).text)].join('\n')
+    // kept for /lens list and /lens more, but not printed: the reply already said it
+    if (alreadySaid(beat.headline, reply)) await update($, cards, list => [...list, { ...beat, suppressed: true }].slice(-300))
+    else await addCard($, beat)
     const dz = j.decision
     if (dz && typeof dz.title === 'string' && Array.isArray(dz.options) && dz.options.length >= 2) {
       const TAGS: DecisionTag[] = ['shortcut', 'durable', 'risk-live', 'risk-deps']
@@ -284,10 +333,14 @@ async function narrate($: any) {
     cardsSinceMap += 1
     const before = lastMap
     const m = await updateMap($)
-    if (m) {
+    // full style: map, time and tokens after every map update; compact: at most once an hour unasked
+    if (m && (cardStyle === 'full' || Date.now() - lastDigestAt >= DIGEST_EVERY_MS)) {
+      lastDigestAt = Date.now()
       await addCard($, { id: `m${uid()}`, kind: 'map', at: Date.now(), map: m })
       await timeCard($)
       await tokenCard($)
+    }
+    if (m) {
       const newlyDone = m.mainline.find(i => i.state === 'done' && before && before.mainline.some(b => b.name === i.name && b.state !== 'done'))
       if (newlyDone) await maybeArt($, newlyDone.name)
     }
@@ -310,6 +363,9 @@ async function narrate($: any) {
       const k = ir.isAnswered ? parseJson(ir.text) : null
       if (k && typeof k.intent === 'string') {
         lastIntent = k.intent
+        const gaps = oneLine(String(k.gaps ?? ''))
+        // compact style: an intent check prints only when something is unverified or missing
+        if (cardStyle === 'compact' && (!gaps || /^(none|none seen|nothing)\.?$/i.test(gaps))) return
         await addCard($, {
           id: `i${uid()}`,
           kind: 'intent',
@@ -408,6 +464,7 @@ async function initQueue($: any) {
   const root = info?.configRoot || ((await sh($, ['printenv', 'HOME'])).stdout.trim() + '/.claude')
   asksDir = `${root}/lens/asks`
   await sh($, ['mkdir', '-p', asksDir, `${root}/lens/decisions`])
+  try { cardStyle = JSON.parse(await $.fs.read(`${root}/lens/config.json`)).cards === 'full' ? 'full' : 'compact' } catch {}
   const sid = await $.session.id()
   let label = ''
   try { label = JSON.parse(await $.fs.read(`${root}/session-recover/tab-names.json`))[sid] || '' } catch {}
@@ -526,14 +583,30 @@ Keep names and order stable from the previous map; change only states and add it
 const mapsDir = () => asksDir.replace(/\/asks$/, '/maps')
 async function updateMap($: any, force = false): Promise<WorkMap | null> {
   if (!force && Date.now() - lastMapAt < MAP_EVERY_MS && cardsSinceMap < MAP_EVERY_CARDS) return null
-  if (!asksDir) await initQueue($)
+  if (!asksDir || !me.sessionId) await initQueue($)
   lastMapAt = Date.now(); cardsSinceMap = 0
-  const res = await $.model.complete({ model: NARRATOR_MODEL, system: MAP_SYSTEM, prompt: `First request: ${clip(firstPrompt, 1500)}\nLatest request: ${clip(latestPrompt, 1500)}\nPrevious map: ${lastMap ? JSON.stringify(lastMap) : '(none)'}\n\nRecent events:\n${eventsDigest(pending.slice(-30))}`, maxTokens: 700, timeoutMs: 30_000 })
+  if (!lastMap) {
+    try {
+      const f = JSON.parse(await $.fs.read(`${mapsDir()}/${me.sessionId}.json`)) as SessionMap
+      const at = f.updatedAt || Date.now() // maps written before items carried a stamp: the file's time
+      const st = (xs: MapItem[]) => (xs ?? []).map(i => ({ ...i, touched: i.touched ?? at }))
+      lastMap = { ...f, mainline: st(f.mainline), offshoots: st(f.offshoots), sidequests: st(f.sidequests) }
+    } catch {}
+  }
+  const prev = lastMap
+  // the narrator sees the previous map without stale items, so it stops carrying them forward
+  const prevShown = prev ? { mainline: fresh(prev.mainline), offshoots: fresh(prev.offshoots), sidequests: fresh(prev.sidequests), eta: prev.eta } : null
+  const res = await $.model.complete({ model: NARRATOR_MODEL, system: MAP_SYSTEM, prompt: `First request: ${clip(firstPrompt, 1500)}\nLatest request: ${clip(latestPrompt, 1500)}\nPrevious map: ${prevShown ? JSON.stringify(prevShown, (k, v) => (k === 'touched' ? undefined : v)) : '(none)'}\n\nRecent events:\n${eventsDigest(pending.slice(-30))}`, maxTokens: 700, timeoutMs: 30_000 })
   tally(res)
   const j = res.isAnswered ? parseJson(res.text) : null
   if (!j || !Array.isArray(j.mainline)) return null
   const items = (xs: any): MapItem[] => (Array.isArray(xs) ? xs : []).slice(0, 8).map((x: any) => ({ name: clip(String(x?.name ?? ''), 48), state: ['done', 'active', 'todo', 'blocked'].includes(x?.state) ? x.state : 'todo' }))
-  const map: WorkMap = { mainline: items(j.mainline), offshoots: items(j.offshoots).slice(0, 5), sidequests: items(j.sidequests).slice(0, 5), eta: clip(String(j.eta ?? 'unknown'), 30), etaBasis: clip(String(j.eta_basis ?? ''), 120) }
+  // an item is touched when it is new or its state changed; otherwise it keeps its old stamp, so a stale item the
+  // narrator names again unchanged stays stale
+  const now = Date.now()
+  const before = prev ? [...prev.mainline, ...prev.offshoots, ...prev.sidequests] : []
+  const stamp = (xs: MapItem[]) => xs.map(i => { const p = before.find(b => b.name === i.name); return { ...i, touched: p && p.state === i.state ? (p.touched ?? now) : now } })
+  const map: WorkMap = { mainline: stamp(items(j.mainline)), offshoots: stamp(items(j.offshoots).slice(0, 5)), sidequests: stamp(items(j.sidequests).slice(0, 5)), eta: clip(String(j.eta ?? 'unknown'), 30), etaBasis: clip(String(j.eta_basis ?? ''), 120) }
   lastMap = map
   await sh($, ['mkdir', '-p', mapsDir()])
   const sm: SessionMap = { ...map, sessionId: me.sessionId, session: me.session, machine: me.machine, updatedAt: Date.now(), lastActive }
@@ -1266,7 +1339,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'lens',
-      description: 'Watch this session: /lens guide | watch | both | off | files | time | tokens | example | persona <who is watching>',
+      description: 'Watch this session: /lens guide | watch | both | off | list | more <code> | map | time | tokens | cards compact|full | persona <who is watching>',
     })
     await $.command.register({ name: 'fun', description: 'Turn the fun rotation on and show one now (dotted-frame quotes, goat cards, flashcards)' })
     await $.command.register({ name: 'nofun', description: 'Turn the fun rotation off (/fun turns it back on)' })
@@ -1386,8 +1459,7 @@ export const register: Register = on => {
     if (verb === 'art') return artCommand($, rest)
     if (verb === 'time') {
       await timeCard($)
-      const why = await tokenCard($)
-      return { text: `${timeBy.size ? 'Where the time went, above.' : 'No steps timed yet in this session.'} ${why || 'Where the tokens went, above.'}` }
+      return { text: timeBy.size ? 'Where the time went, above.' : 'No steps timed yet in this session.' }
     }
     if (verb === 'tokens') {
       const why = await tokenCard($, rest[0])
@@ -1416,9 +1488,41 @@ export const register: Register = on => {
       return { text: await decisionDoc($, target) }
     }
     if (verb === 'more') {
+      // the full card, placed again as the newest output; a beat's code stays the same
+      const target = await byCode($, rest[0] || '1', LISTED)
+      if (!target) return { text: rest[0] ? `No card with code ${rest[0]}. /lens list shows the last 20.` : 'No card yet.' }
+      if (cardStyle === 'full' && target.kind === 'beat') return { text: await explainMore($, target.id) }
+      await $.ui.place({ id: `${target.id}_full_${uid()}` })
+      return { text: target.kind === 'beat' ? `Card ${codeOf(target.id)} in full, above. /lens deeper ${codeOf(target.id)} asks the narrator for the mechanism and how to check it.` : `Card ${codeOf(target.id)} in full, above.` }
+    }
+    if (verb === 'deeper') {
       const target = await byCode($, rest[0] || '1', ['beat'])
       if (!target) return { text: 'No narrated card to expand yet.' }
-      return { text: await explainMore($, target.id) }
+      const r = await explainMore($, target.id)
+      if (cardStyle === 'compact' && r === 'Expanded.') await $.ui.place({ id: `${target.id}_full_${uid()}` })
+      return { text: r }
+    }
+    if (verb === 'list') {
+      const list = (await read($, cards)).filter(c => LISTED.includes(c.kind) && !c.id.startsWith('ex'))
+      const quiet = list.filter(c => c.kind === 'beat' && c.suppressed).length
+      const last = list.slice(-20)
+      if (!last.length) return { text: 'No cards yet in this session.' }
+      const lines = last.map(c => {
+        const sm = summaryOf(c)!
+        return cut(`${hhmmss(c.at).slice(0, 5)} [${codeOf(c.id)}] ${sm.g} ${c.kind === 'beat' && c.suppressed ? '(in reply) ' : ''}${sm.text}`, termCols - 6)
+      })
+      return { text: [cut(`Last ${last.length} cards, oldest first. /lens more <code> prints one in full.`, termCols - 6), ...lines, cut(`${quiet} card${quiet === 1 ? '' : 's'} not printed: "(in reply)" marks cards the reply already said.`, termCols - 6)].join('\n') }
+    }
+    if (verb === 'cards') {
+      const want = rest[0]
+      if (want !== 'compact' && want !== 'full') return { text: `Cards print ${cardStyle}. /lens cards compact = one line each; /lens cards full = the bordered boxes. Saved in ~/.claude/lens/config.json.` }
+      if (!asksDir) await initQueue($)
+      const file = asksDir.replace(/\/asks$/, '/config.json')
+      let conf: Record<string, unknown> = {}
+      try { conf = JSON.parse(await $.fs.read(file)) } catch {}
+      await $.fs.write(file, JSON.stringify({ ...conf, cards: want }, null, 1))
+      cardStyle = want
+      return { text: `Cards now print ${want}, in every session (each picks it up at its next start).` }
     }
     if (verb === 'cost') {
       await flushTally($)
@@ -1446,10 +1550,12 @@ export const register: Register = on => {
         '/lens default <mode>   the mode new sessions start in\n' +
         '/lens files   browse every file this session read or changed, key parts or full\n' +
         '/lens example   show sample output     /lens persona <who is watching>   tune the narration\n' +
-        '/lens more [code]   expand a card by the code on it (latest if omitted): mechanism, how to check it, a diagram\n' +
+        '/lens list   the last 20 cards, one line each, with their codes\n' +
+        '/lens more [code]   one card in full (latest if omitted)     /lens deeper [code]   the narrator explains it: mechanism, how to check it\n' +
+        '/lens cards compact|full   one line per card (default) or the bordered boxes\n' +
         '/lens map [all|inactive]   this session\'s lines of effort, every active session, or inactive unfinished ones\n' +
         '/lens overwatch [close]   make this tab Overwatch (queue + cross-session maps); close it on purpose\n' +
-        '/lens art   a small on-topic ASCII piece     /lens time   where this session\'s time went, as bars\n' +
+        '/lens art   a small on-topic ASCII piece     /lens time | tokens   where this session\'s time or tokens went\n' +
         '/lens overview   every session on every computer: progress, current step, ETA, idle time, and a short summary\n' +
         '/lens accounts   Claude accounts per computer: sessions on each, usage limits, MAXED with the reset time\n' +
         '/lens bus <name>   the agent bus that carries maps and asks between computers\n' +
@@ -1468,7 +1574,7 @@ export const register: Register = on => {
       const r = await stream.next()
       if (r.done) {
         if (thinking.length) pending.push({ kind: 'think', text: thinking.join('') })
-        if (said.length) pending.push({ kind: 'say', text: said.join('') })
+        if (said.length) { pending.push({ kind: 'say', text: said.join('') }); lastSaid = said.join('') }
         return r.value
       }
       const c = r.value as any
@@ -1648,50 +1754,137 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e) as any
     const xs = await read($, pulseAtom)
     const slowLabel = slowest.ms ? slowest.label : ''
-    const n = (await read($, cards)).filter(c => (c.kind === 'beat' || c.kind === 'decision') && !c.id.startsWith('ex')).length
+    const n = (await read($, cards)).filter(c => (c.kind === 'beat' && !c.suppressed || c.kind === 'decision') && !c.id.startsWith('ex')).length
     const asks = (await read($, asksAtom)).length
+    // one Text, cut at the edge: separate Texts in a row wrap one by one on a narrow terminal and misdraw
     return (
-      <Box>
+      <Text wrap="truncate-end">
         <Text color="blue" bold>◉ lens </Text>
         <Text dimColor>{mode} ┊ </Text>
-        {steps.n ? <Text><Text dimColor>{steps.n} steps{steps.failed ? '' : ' ┊ '}</Text>{steps.failed ? <Text color="red">, {steps.failed} failed</Text> : null}<Text dimColor>{steps.failed ? ' ┊ ' : ''}slowest: {clip(slowLabel || 'step', 28)} {dur(slowest.ms)} ┊ </Text></Text> : null}
-        <Text dimColor>{n} cards ┊ </Text>
-        {asks ? <Text><Text color="yellow" bold>★ {asks} need{asks === 1 ? 's' : ''} you</Text><Text dimColor> · /needs shows it</Text></Text> : <Text dimColor>nothing needs you</Text>}
-      </Box>
+        {asks ? <Text><Text color="yellow" bold>★ {asks} need{asks === 1 ? 's' : ''} you</Text><Text dimColor> · /needs shows it ┊ </Text></Text> : null}
+        <Text dimColor>{n} cards · /lens list ┊ </Text>
+        {steps.n ? <Text><Text dimColor>{steps.n} steps</Text>{steps.failed ? <Text color="red">, {steps.failed} failed</Text> : null}<Text dimColor> ┊ slowest: {clip(slowLabel || 'step', 28)} {dur(slowest.ms)}</Text></Text> : null}
+      </Text>
     )
   })
 
   on('ui.render', { component: 'Placed' }, async ($, e, next) => {
     if ((e.props as any).plugin !== $.plugin.name) return next(e)
-    const id = String((e.props as any).id)
+    // a placed id is a card id, or "<card id>_full_<n>" for the full card that /lens more prints
+    const [id = '', n] = String((e.props as any).id).split('_full_')
+    const suffix = n === undefined ? '' : 'full'
     const list = await read($, cards)
     const card = list.find(c => c.id === id)
     const { Box, Text, Code, Button, Markdown } = $.ui.resolve(e) as any
-    if (!card) return <Text dimColor>lens: card {id} is not in this session's saved state ({list.length} cards saved)</Text>
+    if (!card) return <Text dimColor wrap="truncate-end">lens: card {id} is not in this session's saved state ({list.length} cards saved)</Text>
+    const cols = Math.max(40, Number((e as any).viewport?.columns) || 80)
+    termCols = cols
     try {
-      return drawCard($, card, { Box, Text, Code, Button, Markdown })
+      return drawCard($, card, { Box, Text, Code, Button, Markdown }, { cols, full: cardStyle === 'full' || suffix === 'full' })
     } catch (err) {
       return <Text color="red">lens could not draw card {id} ({card.kind}): {String((err as any)?.message ?? err)}</Text>
     }
   })
 }
 
-function drawCard($: any, card: Card, ui: any) {
-    const { Box, Text, Code, Button, Markdown } = ui
+// The one-line form of each card: glyph and colour, the code, the fact. Shared by the compact cards and /lens list.
+const EVIDENCE: Record<string, { g: string; c: string }> = { verified: { g: '●', c: 'green' }, inferred: { g: '◐', c: 'yellow' }, guess: { g: '○', c: 'magenta' } }
+function laneLine(label: string, items: MapItem[]): string | null {
+  const live = fresh(items)
+  const open = live.filter(i => i.state !== 'done')
+  if (!open.length) return null
+  const now = open.find(i => i.state === 'active') ?? open.find(i => i.state === 'blocked') ?? open[0]!
+  return `${label} ${live.length - open.length}/${live.length} ${MARK[now.state]} ${now.name}`
+}
+function summaryOf(card: Card): { g: string; c: string; text: string } | null {
+  switch (card.kind) {
+    case 'beat': { const e = card.evidence ? EVIDENCE[card.evidence.level]! : { g: '·', c: 'gray' }; return { ...e, text: clip(card.headline, 110) } }
+    case 'decision': return { g: '★', c: card.cls === 'accountability' ? 'yellow' : card.cls === 'design' ? 'magenta' : 'green', text: `${card.cls === 'accountability' ? 'your call' : card.cls === 'design' ? 'design decision' : 'default'}: ${card.title}` }
+    case 'intent': return { g: '◎', c: 'cyan', text: `unverified: ${oneLine(card.gaps)}` }
+    case 'map': { const l = laneLine('mainline', card.map.mainline); return { g: '⌖', c: 'blue', text: `work map: ${l ?? 'nothing open'}` } }
+    case 'time': {
+      const total = card.rows.reduce((a, r) => a + r.ms, 0) || 1
+      return { g: '◔', c: 'blue', text: `time ${dur(total)} over ${card.rows.reduce((a, r) => a + r.n, 0)} steps: ${card.rows.slice(0, 4).map(r => `${r.label} ${Math.round((r.ms / total) * 100)}%`).join(' · ')}` }
+    }
+    case 'tokens': {
+      const total = card.rows.reduce((a, r) => a + r.w, 0) || 1
+      const all = [...card.rows, ...(card.sub ? [card.sub] : [])]
+      return { g: '◇', c: 'blue', text: `tokens: work ${card.work}% · overhead ${card.overhead}% · weighted ${tok(all.reduce((a, r) => a + r.w, 0))} · top ${card.rows.slice(0, 2).map(r => `${r.label} ${Math.round((r.w / total) * 100)}%`).join(', ')}` }
+    }
+    default: return null
+  }
+}
+// One line, cut to the terminal: "<glyph> [code] <fact> · /lens more <code>". The drill-down hint goes first
+// when the line is short of room; the fact is never wrapped.
+function oneLiner(Text: any, card: Card, cols: number, text: string, g: string, c: string, extra?: string) {
+  const code = codeOf(card.id)
+  const head = `${g} [${code}] `
+  const tail = ` · /lens more ${code}${extra ?? ''}`
+  const w = cols - 2
+  const room = w - colsOf(head) - colsOf(tail)
+  const fact = room >= 24 ? cut(text, room) : cut(text, w - colsOf(head))
+  return (
+    <Text wrap="truncate-end">
+      <Text color={c} bold>{g}</Text>
+      <Text dimColor> [{code}] </Text>
+      <Text>{fact}</Text>
+      {room >= 24 ? <Text dimColor>{tail}</Text> : null}
+      {card.id.startsWith('ex') ? <Text color="yellow"> (example)</Text> : null}
+    </Text>
+  )
+}
 
-    if (card.kind === 'note') return <Text dimColor italic>{card.text}</Text>
+function drawCard($: any, card: Card, ui: any, o: { cols: number; full: boolean } = { cols: 80, full: true }) {
+    const { Box, Text, Code, Button, Markdown } = ui
+    const { cols, full } = o
+
+    if (card.kind === 'note') return <Text dimColor italic wrap="truncate-end">{cut(card.text, cols - 2)}</Text>
+
+    if (!full) {
+      if (card.kind === 'map') {
+        const m = card.map
+        const lanes = [laneLine('mainline', m.mainline), laneLine('offshoots', m.offshoots), laneLine('sidequests', m.sidequests)].filter(Boolean) as string[]
+        if (!lanes.length) return oneLiner(Text, card, cols, 'work map: nothing open', '⌖', 'blue')
+        const pad = ' '.repeat(colsOf(`⌖ [${codeOf(card.id)}] `))
+        return (
+          <Box flexDirection="column">
+            {oneLiner(Text, card, cols, `${lanes[0]}${m.eta && m.eta !== 'unknown' ? ` · ETA ${m.eta}` : ''}`, '⌖', 'blue')}
+            {lanes.slice(1).map((l, i) => <Text key={`l${i}`} wrap="truncate-end" dimColor>{cut(pad + l, cols - 2)}</Text>)}
+          </Box>
+        )
+      }
+      if (card.kind === 'decision') {
+        // rare and needs action: stays boxed and coloured, one line for the question, one per option
+        const head = card.cls === 'accountability' ? { label: ' YOUR CALL ', bg: 'yellow', fg: 'black' } : card.cls === 'design' ? { label: ' DESIGN ', bg: 'magenta', fg: 'white' } : { label: ' DEFAULT ', bg: 'green', fg: 'black' }
+        const w = cols - 6
+        const code = codeOf(card.id)
+        const TAGS: Record<string, string> = { shortcut: 'shortcut', durable: 'durable', 'risk-live': 'risk: live system', 'risk-deps': 'risk: dependent services' }
+        const foot = `/lens more ${code} for detail · /lens doc ${code} for a page${card.askId ? ' · in /lens asks' : ''}${card.ifSilent ? ` · if silent: ${card.ifSilent}` : ''}`
+        return (
+          <Box flexDirection="column" borderStyle="round" borderColor={head.bg} paddingX={1}>
+            <Text wrap="truncate-end"><Text dimColor>[{code}] </Text><Text backgroundColor={head.bg} color={head.fg} bold>{head.label}</Text><Text bold> {cut(card.title, Math.max(10, w - colsOf(`[${code}] ${head.label} `)))}</Text></Text>
+            {card.options.map((op, i) => (
+              <Text key={`o${i}`} wrap="truncate-end" color={op.recommended ? 'green' : undefined}>{cut(`${op.recommended ? '★' : ' '} ${op.name}${op.tags.length ? ` [${op.tags.map(t => TAGS[t]).join(', ')}]` : ''} → ${op.consequence}`, w)}</Text>
+            ))}
+            <Text wrap="truncate-end" dimColor>{cut(foot, w)}</Text>
+          </Box>
+        )
+      }
+      const sm = summaryOf(card)
+      if (sm) return oneLiner(Text, card, cols, sm.text, sm.g, sm.c)
+    }
 
     if (card.kind === 'step') {
       return (
         <Box flexDirection="column">
-          <Text>
+          <Text wrap="truncate-end">
             <Text color={card.ok ? 'green' : 'red'} bold>{card.ok ? '✓' : '✗'} </Text>
             <Text dimColor>{hhmmss(card.at)}  </Text>
             <Text bold>{card.tool}</Text>
             <Text> · {card.label}  </Text>
             <Text color={card.ms > 60_000 ? 'yellow' : undefined} dimColor={card.ms <= 60_000}>({dur(card.ms)})</Text>
           </Text>
-          {card.detail ? <Text color="red">   {card.detail}</Text> : null}
+          {card.detail ? <Text color="red" wrap="truncate-end">   {cut(card.detail, cols - 5)}</Text> : null}
         </Box>
       )
     }
@@ -1931,7 +2124,7 @@ function drawCard($: any, card: Card, ui: any) {
     if (card.kind === 'diff') {
       return (
         <Box flexDirection="column">
-          <Text>
+          <Text wrap="truncate-end">
             <Text backgroundColor="blue" color="white" bold> {card.path.split('/').pop()} </Text>
             <Text color="green" bold>  +{card.added}</Text>
             <Text color="red" bold> −{card.removed}</Text>
@@ -2016,7 +2209,7 @@ function drawCard($: any, card: Card, ui: any) {
           </Box>
         ) : (
           <Box paddingLeft={2}>
-            <Button key={`more-${card.id}`} plain dimColor onPress={() => explainMore($, card.id)}>{`[ explain more ]  or /lens more ${codeOf(card.id)}`}</Button>
+            <Button key={`more-${card.id}`} plain dimColor onPress={() => explainMore($, card.id)}>{`[ explain more ]  or /lens deeper ${codeOf(card.id)}`}</Button>
           </Box>
         )}
       </Box>

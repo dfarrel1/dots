@@ -1,7 +1,7 @@
 export type Evidence = { level: 'verified' | 'inferred' | 'guess'; basis: string }
 export type Snippet = { language: string; code: string; ref: string; path?: string; startLine?: number; format?: 'source' | 'diff' }
 export type Card =
-  | { id: string; kind: 'beat'; at: number; headline: string; insight: string; evidence: Evidence | null; snippet: Snippet | null; concept: string | null; more?: string | null }
+  | { id: string; kind: 'beat'; at: number; headline: string; insight: string; evidence: Evidence | null; snippet: Snippet | null; concept: string | null; more?: string | null; suppressed?: boolean } // suppressed: the reply already said it, so it was not printed
   | { id: string; kind: 'intent'; at: number; intent: string; realization: string; gaps: string }
   | { id: string; kind: 'step'; at: number; ok: boolean; tool: string; label: string; ms: number; detail: string }
   | { id: string; kind: 'note'; at: number; text: string }
@@ -26,7 +26,7 @@ export type Ask = {
   status: 'open' | 'answered' | 'dismissed'; answer?: string; answeredAt?: number; delivered?: boolean
 }
 export type AskView = { selected: string | null }
-export type MapItem = { name: string; state: 'done' | 'active' | 'todo' | 'blocked' }
+export type MapItem = { name: string; state: 'done' | 'active' | 'todo' | 'blocked'; touched?: number } // touched: when the item was added or last changed state
 export type WorkMap = { mainline: MapItem[]; offshoots: MapItem[]; sidequests: MapItem[]; eta: string; etaBasis: string }
 export type SessionMap = WorkMap & { sessionId: string; session: string; machine: string; updatedAt: number; lastActive: number }
 export type Mode = 'guide' | 'watch' | 'both' | 'off'
