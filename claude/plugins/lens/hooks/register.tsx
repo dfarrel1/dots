@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { AcctMachine, AcctView, Ask, AskView, Card, DecisionOption, DecisionTag, Evidence, FileRef, FileView, KeyRange, MapItem, Mode, SessionMap, Snippet, Spent, WorkMap } from '../types'
+import type { AcctMachine, AcctView, Ask, AskView, Card, DecisionOption, DecisionTag, Evidence, FileRef, FileView, KeyRange, MapItem, Mode, SessionMap, Snippet, Spent, TokenRow, WorkMap } from '../types'
 
 // lens: makes a Claude Code session watchable.
 //   guide — narrated cards written by a small model from the session's own reasoning and tool
@@ -84,6 +84,14 @@ const dur = (ms: number) => {
   const s = Math.round(ms / 1000)
   if (s < 60) return ms < 1000 ? `${ms}ms` : `${s}s`
   return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
+}
+
+const tok = (n: number) => {
+  const a = Math.abs(n)
+  if (a >= 1e9) return `${(n / 1e9).toFixed(a >= 1e10 ? 0 : 1)}G`
+  if (a >= 1e6) return `${(n / 1e6).toFixed(a >= 1e7 ? 0 : 1)}M`
+  if (a >= 1e3) return `${(n / 1e3).toFixed(a >= 1e4 ? 0 : 1)}k`
+  return String(Math.round(n))
 }
 
 function labelFor(tool: string, e: Record<string, unknown>): string {
@@ -279,6 +287,7 @@ async function narrate($: any) {
     if (m) {
       await addCard($, { id: `m${uid()}`, kind: 'map', at: Date.now(), map: m })
       await timeCard($)
+      await tokenCard($)
       const newlyDone = m.mainline.find(i => i.state === 'done' && before && before.mainline.some(b => b.name === i.name && b.state !== 'done'))
       if (newlyDone) await maybeArt($, newlyDone.name)
     }
@@ -993,23 +1002,143 @@ async function artCommand($: any, args: string[]): Promise<{ text: string }> {
 
 // ── where the time went: time per kind of work, as horizontal bars ──
 const timeBy = new Map<string, { ms: number; n: number }>()
+// One classifier for the time card and the token card. WORK and OVERHEAD feed the token card's headline.
 function workKind(tool: string, input: string): string {
-  if (['Read', 'Grep', 'Glob'].includes(tool)) return 'reading code'
-  if (['Edit', 'Write', 'NotebookEdit'].includes(tool)) return 'editing'
+  if (['Read', 'Grep', 'Glob', 'NotebookRead', 'LSP'].includes(tool)) return 'reading code'
+  if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool)) return 'editing'
   if (tool === 'Agent' || tool === 'Task') return 'subagents'
+  if (['SendMessage', 'ListAgents', 'TeamCreate', 'TeamDelete'].includes(tool)) return 'messaging & bus'
+  if (['Monitor', 'TaskOutput', 'TaskStop'].includes(tool)) return 'waiting'
+  if (['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'].includes(tool)) return 'status & tasks'
   if (tool === 'Bash') {
-    if (/\b(pytest|cargo test|go test|npm test|vitest|jest|unittest)\b/.test(input)) return 'testing'
+    if (/\babus\b|\bwork bus\b/.test(input)) return 'messaging & bus'
+    if (/\b(sleep|until|while true|wait)\b|--watch\b|\bgh run watch\b/.test(input)) return 'waiting'
+    if (/\bwork (status|release|pickup|note|handoff)\b|\bcoldstart\b/.test(input)) return 'status & tasks'
+    if (/\b(pytest|cargo test|go test|npm test|npm run test|vitest|jest|unittest|bats|plugin test)\b/.test(input)) return 'testing'
+    if (/\b(make|tsc|cargo (build|check|clippy)|go (build|vet)|npm (run build|ci|install)|pnpm|yarn|docker build|bun build|gradle|mvn|plugin validate|shellcheck|ruff|eslint)\b/.test(input)) return 'building'
     if (/\bgit\b|\bgh\b/.test(input)) return 'git & PRs'
     if (/\b(ssh|ping|curl|dig|netbird|nmap|tailscale|aws ssm)\b/.test(input)) return 'network & hosts'
-    if (/\b(sleep|until|while true|wait)\b/.test(input)) return 'waiting'
     return 'running commands'
   }
   if (tool.startsWith('mcp__') || tool === 'WebFetch' || tool === 'WebSearch') return 'web & tools'
   return 'other'
 }
+const WORK = ['editing', 'reading code', 'testing', 'building']
+const OVERHEAD = ['waiting', 'git & PRs', 'messaging & bus', 'status & tasks']
 async function timeCard($: any) {
   const rows = [...timeBy.entries()].map(([label, v]) => ({ label, ms: v.ms, n: v.n })).sort((a, b) => b.ms - a.ms)
   if (rows.length) await addCard($, { id: `t${uid()}`, kind: 'time', at: Date.now(), rows })
+}
+
+// ── where the tokens went: the transcript's per-turn usage, attributed to the turn's tool calls ──
+// Each transcript is read forward from a byte cursor; a render never re-reads what was already read.
+// One assistant message spans several transcript lines (one per content block) that repeat its usage,
+// so a message is keyed by its id: the latest usage wins and its tool calls accumulate.
+type TokRec = { u: [number, number, number, number]; tools: string[]; kinds: string[] } // input, cache write, cache read, output
+type TokScan = { offset: number; skipping: boolean; recs: Map<string, TokRec>; side: Map<string, TokRec>; busy: Promise<void> | null }
+const tokScans = new Map<string, TokScan>()
+const TOK_CHUNK = 4 * 1024 * 1024
+const weighted = (u: [number, number, number, number]) => u[0] + 1.25 * u[1] + 0.1 * u[2] + 5 * u[3]
+const fromB64 = (b: string): Uint8Array => {
+  const U = Uint8Array as any
+  if (typeof U.fromBase64 === 'function') return U.fromBase64(b)
+  const bin: string = (globalThis as any).atob(b)
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out
+}
+function tokLine(sc: TokScan, line: string) {
+  let d: any
+  try { d = JSON.parse(line) } catch { return }
+  const m = d?.message
+  if (d?.type !== 'assistant' || !m?.usage) return
+  const id = String(m.id ?? d.uuid ?? '')
+  if (!id) return
+  const map = d.isSidechain ? sc.side : sc.recs
+  const rec = map.get(id) ?? { u: [0, 0, 0, 0], tools: [], kinds: [] }
+  const u = m.usage
+  rec.u = [u.input_tokens || 0, u.cache_creation_input_tokens || 0, u.cache_read_input_tokens || 0, u.output_tokens || 0]
+  for (const c of Array.isArray(m.content) ? m.content : []) {
+    if (c?.type !== 'tool_use' || rec.tools.includes(String(c.id))) continue
+    rec.tools.push(String(c.id))
+    const inp = c.input ?? {}
+    rec.kinds.push(workKind(String(c.name), c.name === 'Bash' && typeof inp.command === 'string' ? inp.command : clip(JSON.stringify(inp), 400)))
+  }
+  map.set(id, rec)
+}
+async function tokScanFile($: any, path: string): Promise<TokScan> {
+  let sc = tokScans.get(path)
+  if (!sc) { sc = { offset: 0, skipping: false, recs: new Map(), side: new Map(), busy: null }; tokScans.set(path, sc) }
+  if (sc.busy) { await sc.busy; return sc }
+  const s = sc
+  s.busy = (async () => {
+    let size = 0
+    try { size = (await $.fs.stat(path)).size } catch { return }
+    if (size < s.offset) { s.offset = 0; s.skipping = false; s.recs.clear(); s.side.clear() } // rewritten: start over
+    const dec = new TextDecoder()
+    while (s.offset < size) {
+      const r = await $.fs.read(path, { as: 'bytes', offset: s.offset, length: Math.min(TOK_CHUNK, size - s.offset) })
+      const bytes = fromB64(String(r?.base64 ?? ''))
+      if (!bytes.length) break
+      const end = bytes.lastIndexOf(10)
+      if (end < 0) {
+        if (bytes.length < TOK_CHUNK) break // a line still being written: wait for its newline
+        s.offset += bytes.length; s.skipping = true // one line over 4 MiB (a large blob, never usage): skip it
+        continue
+      }
+      let from = 0
+      if (s.skipping) { from = bytes.indexOf(10) + 1; s.skipping = false }
+      for (const line of dec.decode(bytes.subarray(from, end + 1)).split('\n')) if (line.includes('"usage"')) tokLine(s, line)
+      s.offset += end + 1
+    }
+  })()
+  try { await s.busy } finally { s.busy = null }
+  return s
+}
+const emptyRow = (label: string): TokenRow => ({ label, read: 0, fresh: 0, out: 0, w: 0, n: 0 })
+function tokAdd(row: TokenRow, u: [number, number, number, number], f: number) {
+  row.read += u[2] * f; row.fresh += (u[0] + u[1]) * f; row.out += u[3] * f; row.w += weighted(u) * f; row.n += 1
+}
+// What the card shows for one transcript: its own turns by kind of work, its subagents' transcripts as one row.
+async function tokenTally($: any, path: string): Promise<{ rows: TokenRow[]; sub: TokenRow | null; work: number; overhead: number; files: number }> {
+  const main = await tokScanFile($, path)
+  const by = new Map<string, TokenRow>()
+  for (const r of main.recs.values()) {
+    const ks = r.kinds.length ? r.kinds : ['thinking & replying'] // a turn's tokens split evenly over its tool calls
+    for (const k of ks) { const row = by.get(k) ?? emptyRow(k); tokAdd(row, r.u, 1 / ks.length); by.set(k, row) }
+  }
+  const sub = emptyRow('subagent transcripts')
+  for (const r of main.side.values()) tokAdd(sub, r.u, 1)
+  const dir = path.replace(/\.jsonl$/, '') + '/subagents'
+  const ls = await sh($, ['sh', '-c', `ls "${dir}"/*.jsonl 2>/dev/null`])
+  const files = ls.stdout.split('\n').map((x: string) => x.trim()).filter(Boolean)
+  for (const f of files) {
+    const sc = await tokScanFile($, f) // a subagent's own transcript marks its lines as sidechain
+    for (const r of [...sc.recs.values(), ...sc.side.values()]) tokAdd(sub, r.u, 1)
+  }
+  const rows = [...by.values()].sort((a, b) => b.w - a.w)
+  const total = rows.reduce((a, r) => a + r.w, 0) || 1
+  const pct = (set: string[]) => Math.round((rows.filter(r => set.includes(r.label)).reduce((a, r) => a + r.w, 0) / total) * 100)
+  return { rows, sub: sub.n ? sub : null, work: pct(WORK), overhead: pct(OVERHEAD), files: files.length }
+}
+async function sessionTranscript($: any, arg?: string): Promise<string> {
+  if (arg && arg.endsWith('.jsonl')) return arg
+  if (arg) {
+    const home = (await sh($, ['printenv', 'HOME'])).stdout.trim()
+    const f = (await sh($, ['sh', '-c', `ls "${home}"/.claude/projects/*/"${arg.replace(/[^A-Za-z0-9-]/g, '')}".jsonl 2>/dev/null | head -1`])).stdout.trim()
+    return f
+  }
+  const info = await $.session.info().catch(() => ({} as any))
+  return String(info?.transcriptPath ?? '')
+}
+async function tokenCard($: any, arg?: string): Promise<string> {
+  const path = await sessionTranscript($, arg)
+  if (!path) return arg ? `No transcript found for ${arg}.` : 'This session keeps no transcript on this computer, so there are no token counts to show.'
+  const t = await tokenTally($, path)
+  if (!t.rows.length && !t.sub) return 'No model turns in the transcript yet.'
+  const source = arg ? `transcript ${(path.split('/').pop() ?? '').slice(0, 8)}…` : "this session's transcript"
+  await addCard($, { id: `k${uid()}`, kind: 'tokens', at: Date.now(), source: t.files ? `${source} + ${t.files} subagent file${t.files === 1 ? '' : 's'}` : source, rows: t.rows, sub: t.sub, work: t.work, overhead: t.overhead })
+  return ''
 }
 
 const LANG: Record<string, string> = { ts: 'ts', tsx: 'tsx', js: 'js', py: 'python', rs: 'rust', go: 'go', sh: 'bash', yml: 'yaml', yaml: 'yaml', json: 'json', md: 'markdown', sql: 'sql', toml: 'toml', html: 'html', css: 'css', tf: 'hcl' }
@@ -1137,7 +1266,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'lens',
-      description: 'Watch this session: /lens guide | watch | both | off | files | example | persona <who is watching>',
+      description: 'Watch this session: /lens guide | watch | both | off | files | time | tokens | example | persona <who is watching>',
     })
     await $.command.register({ name: 'fun', description: 'Turn the fun rotation on and show one now (dotted-frame quotes, goat cards, flashcards)' })
     await $.command.register({ name: 'nofun', description: 'Turn the fun rotation off (/fun turns it back on)' })
@@ -1257,7 +1386,12 @@ export const register: Register = on => {
     if (verb === 'art') return artCommand($, rest)
     if (verb === 'time') {
       await timeCard($)
-      return { text: timeBy.size ? 'Where the time went, above.' : 'No steps timed yet in this session.' }
+      const why = await tokenCard($)
+      return { text: `${timeBy.size ? 'Where the time went, above.' : 'No steps timed yet in this session.'} ${why || 'Where the tokens went, above.'}` }
+    }
+    if (verb === 'tokens') {
+      const why = await tokenCard($, rest[0])
+      return { text: why || 'Where the tokens went, above: weighted share per kind of work, with context re-read / new input / output.' }
     }
     if (verb === 'map') {
       if (rest[0] === 'all') { await fleetCard($, false); return { text: 'Map of active sessions shown above.' } }
@@ -1688,11 +1822,15 @@ function drawCard($: any, card: Card, ui: any) {
     }
 
     if (card.kind === 'time') {
+      // Every line stays well inside an 80-column terminal and carries no emoji: a line that fills the
+      // terminal, or a glyph the terminal draws two columns wide, wraps there but not in the layout, and
+      // the next redraw then prints rows twice.
       const total = card.rows.reduce((a, r) => a + r.ms, 0) || 1
       const W = 28
       return (
         <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
-          <Text><Text bold>⏱ WHERE THE TIME WENT</Text><Text dimColor>  {hhmmss(card.at)} · {dur(total)} across {card.rows.reduce((a, r) => a + r.n, 0)} steps · ▤ data: measured step times</Text>{card.id.startsWith('ex') ? <Text color="yellow"> · NOTIONAL example</Text> : null}</Text>
+          <Text><Text bold>WHERE THE TIME WENT</Text>{card.id.startsWith('ex') ? <Text color="yellow">  NOTIONAL example</Text> : null}</Text>
+          <Text dimColor>{hhmmss(card.at)} · {dur(total)} across {card.rows.reduce((a, r) => a + r.n, 0)} steps · ▤ data: measured step times</Text>
           {card.rows.map((r, i) => {
             const w = Math.max(1, Math.round((r.ms / total) * W))
             return (
@@ -1703,6 +1841,44 @@ function drawCard($: any, card: Card, ui: any) {
               </Text>
             )
           })}
+        </Box>
+      )
+    }
+
+    if (card.kind === 'tokens') {
+      // Bars are shares of this session's own turns; its subagents' transcripts are one row, sized as a
+      // multiple of the session's own weighted total so a large team does not flatten every other bar.
+      const total = card.rows.reduce((a, r) => a + r.w, 0) || 1
+      const W = 18
+      const all = [...card.rows, ...(card.sub ? [card.sub] : [])]
+      const sum = (k: 'read' | 'fresh' | 'out' | 'w') => all.reduce((a, r) => a + r[k], 0)
+      const row = (r: TokenRow, i: number, color: string, multiple = false) => {
+        const w = multiple ? Math.min(W, Math.max(1, Math.round(Math.log2(1 + r.w / total) * 3))) : Math.max(1, Math.round((r.w / total) * W))
+        const share = multiple ? `${(r.w / total).toFixed(r.w / total >= 10 ? 0 : 1)}x`.padStart(4) : `${String(Math.round((r.w / total) * 100)).padStart(3)}%`
+        return (
+          <Text key={`r${i}`}>
+            <Text>{r.label.padEnd(21)}</Text>
+            <Text color={color}>{'█'.repeat(w)}</Text>
+            <Text dimColor>{'·'.repeat(Math.max(0, W - w))} {share}  {tok(r.read).padStart(6)} {tok(r.fresh).padStart(6)} {tok(r.out).padStart(6)}</Text>
+          </Text>
+        )
+      }
+      const rest = Math.max(0, 100 - card.work - card.overhead)
+      return (
+        <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
+          <Text><Text bold>WHERE THE TOKENS WENT</Text>{card.id.startsWith('ex') ? <Text color="yellow">  NOTIONAL example</Text> : null}</Text>
+          <Text dimColor>{hhmmss(card.at)} · {all.reduce((a, r) => a + r.n, 0)} tool calls and replies</Text>
+          <Text dimColor>▤ data: {card.source}</Text>
+          <Text><Text bold color="green">doing the work {card.work}%</Text><Text>  ·  </Text><Text bold color="yellow">overhead {card.overhead}%</Text><Text dimColor>  ·  goal 90 / 10 · rest {rest}%</Text></Text>
+          <Text dimColor>{'work = editing, reading code, testing, building; overhead = waiting,'}</Text>
+          <Text dimColor>{'git & PRs, messaging & bus, status & tasks (this session\'s own turns)'}</Text>
+          <Text dimColor>{''.padEnd(21 + W + 5)}  re-read    new    out</Text>
+          {card.rows.map((r, i) => row(r, i, WORK.includes(r.label) ? 'green' : OVERHEAD.includes(r.label) ? 'yellow' : 'blue'))}
+          {card.sub ? <Text dimColor>{'subagents, sized as a multiple of this session\'s own weighted total:'}</Text> : null}
+          {card.sub ? row(card.sub, card.rows.length, 'magenta', true) : null}
+          <Text>{'total'.padEnd(21)}<Text dimColor>re-read {tok(sum('read'))} · new {tok(sum('fresh'))} · out {tok(sum('out'))} · weighted {tok(sum('w'))}</Text></Text>
+          <Text dimColor>{'weighted = input + 1.25 x cache write + 0.1 x cache read + 5 x output:'}</Text>
+          <Text dimColor>{'each kind of token priced against one fresh input token'}</Text>
         </Box>
       )
     }
