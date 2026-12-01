@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Advisory scan of a draft for phrases and references a cold reader cannot use.
+
+Usage: scan FILE [FILE ...]
+
+Reports, per file:
+  - phrases from references/words.tsv, each with its plain replacement;
+  - acronyms used but never defined in the file (not in references/known-terms.tsv);
+  - short codes such as a5, P3 or F-199, once each, to check the reader knows what they name.
+
+Skipped: fenced code blocks, inline `code`, HTML tags, and lines that start with "Bad:"
+(examples of what not to write). Always exits 0: the scan informs, it never blocks.
+"""
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REFS = os.path.join(HERE, "..", "references")
+
+
+def load_words():
+    words = []
+    with open(os.path.join(REFS, "words.tsv"), encoding="utf-8") as f:
+        for line in f:
+            if not line.strip() or line.startswith("#"):
+                continue
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 3:
+                continue
+            phrase, plain, cls = parts[0].lower(), parts[1], parts[2]
+            prefix = phrase.endswith("*")
+            words.append((phrase.rstrip("*"), prefix, plain, cls))
+    return words
+
+
+def load_known():
+    known = set()
+    with open(os.path.join(REFS, "known-terms.tsv"), encoding="utf-8") as f:
+        for line in f:
+            t = line.strip()
+            if t and not t.startswith("#"):
+                known.add(t)
+    return known
+
+
+def is_word_char(c):
+    return c.isalnum() or c == "_"
+
+
+def prose_lines(text):
+    """Yield (line_number, prose_text) with code, tags and example lines removed."""
+    fence = None
+    for n, raw in enumerate(text.splitlines(), 1):
+        s = raw.strip()
+        marker = s[:3]
+        if marker in ("```", "~~~"):
+            if fence is None:
+                fence = marker
+            elif marker == fence:
+                fence = None
+            continue
+        if fence is not None:
+            continue
+        body = re.sub(r"^([-*+>]|\d+\.)\s+", "", s)
+        body = re.sub(r"^\*\*|^_", "", body)
+        if body.startswith("Bad:"):
+            continue
+        line = re.sub(r"`[^`]*`", " ", raw)
+        line = re.sub(r"<[^>]*>", " ", line)
+        yield n, line
+
+
+def phrase_hits(line, words):
+    low = line.lower()
+    for phrase, prefix, plain, cls in words:
+        start = 0
+        while True:
+            i = low.find(phrase, start)
+            if i < 0:
+                break
+            start = i + 1
+            if i > 0 and is_word_char(low[i - 1]):
+                continue
+            j = i + len(phrase)
+            if not prefix and j < len(low) and is_word_char(low[j]):
+                continue
+            while prefix and j < len(low) and is_word_char(low[j]):
+                j += 1
+            yield cls, line[i:j], plain
+
+
+TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*[A-Za-z0-9]|[A-Za-z0-9]")
+CODE = re.compile(r"^[A-Za-z]{1,2}-?[0-9]{1,4}$")
+
+
+def is_acronym(t):
+    if not 2 <= len(t) <= 6 or not t[0].isupper():
+        return False
+    if not all(c.isupper() or c.isdigit() for c in t):
+        return False
+    return sum(c.isupper() for c in t) >= 2
+
+
+def is_code(t):
+    if not CODE.match(t):
+        return False
+    if t[0] in "vV" and t[1:].isdigit():
+        return False  # a version, v2
+    return True
+
+
+def scan(path, words, known):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    findings = []
+    acronyms = {}
+    codes = {}
+    defined = set()
+    for n, line in prose_lines(text):
+        for cls, match, plain in phrase_hits(line, words):
+            findings.append((n, f'[{cls}] "{match}" -> {plain}'))
+        for m in re.finditer(r"\(([A-Z][A-Z0-9]{1,5})s?\)", line):
+            defined.add(m.group(1))
+        for m in re.finditer(r"\b([A-Z][A-Z0-9]{1,5})s? \(", line):
+            defined.add(m.group(1))
+        for tok in TOKEN.findall(line):
+            if is_code(tok) and tok not in known:
+                first, count = codes.get(tok, (n, 0))
+                codes[tok] = (first, count + 1)
+                continue
+            for part in tok.split("-"):
+                if is_acronym(part) and part not in known:
+                    first, count = acronyms.get(part, (n, 0))
+                    acronyms[part] = (first, count + 1)
+    for tok, (first, count) in acronyms.items():
+        if tok not in defined and tok.rstrip("s") not in defined:
+            findings.append((first, f'[undefined] "{tok}" used {count}x, never spelled out'))
+    for tok, (first, count) in codes.items():
+        findings.append((first, f'[code] "{tok}" used {count}x: does the reader know what it names?'))
+    findings.sort(key=lambda x: x[0])
+    for n, msg in findings:
+        print(f"{path}:{n}: {msg}")
+    if findings:
+        print(f"scan: {len(findings)} to review in {path} (advisory; a hit that is defined or apt can stay)")
+    else:
+        print(f"scan: nothing flagged in {path}")
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    words, known = load_words(), load_known()
+    for path in argv[1:]:
+        try:
+            scan(path, words, known)
+        except OSError as e:
+            print(f"scan: cannot read {path}: {e.strerror}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
