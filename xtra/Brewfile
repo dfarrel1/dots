@@ -213,3 +213,15 @@ cask "libreoffice"
 cask "meshlab"
 cask "microsoft-word"
 cask "session-manager-plugin"
+
+# multi-agent development plane: Claude Code, Gemini CLI, Antigravity, Orca, local models
+tap "stablyai/orca"
+cask "stablyai/orca/orca"
+brew "gemini-cli"
+brew "tmux"
+brew "ollama"
+cask "tailscale"
+
+# reference-only secrets in direnv: op:// (1password-cli above), bw:// and bao://
+brew "bitwarden-cli"
+brew "openbao"
