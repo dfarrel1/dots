@@ -7,12 +7,16 @@ export type Card =
   | { id: string; kind: 'note'; at: number; text: string }
   | { id: string; kind: 'art'; at: number; art: string; caption: string; deck?: 'mind' | 'fresh' | 'goat' | 'card'; title?: string; sub?: string; stats?: [string, number][]; text?: string[]; foot?: string[] }
   | { id: string; kind: 'time'; at: number; rows: { label: string; ms: number; n: number }[] }
+  | { id: string; kind: 'tokens'; at: number; source: string; rows: TokenRow[]; sub: TokenRow | null; work: number; overhead: number }
   | { id: string; kind: 'map'; at: number; map: WorkMap }
   | { id: string; kind: 'fleet'; at: number; sessions: SessionMap[]; inactive: boolean }
   | { id: string; kind: 'overview'; at: number; sessions: (SessionMap & { host: string })[]; asks: number; summary: string }
   | { id: string; kind: 'decision'; at: number; cls: 'design' | 'accountability' | 'default'; title: string; why: string; options: DecisionOption[]; ifSilent: string; askId?: string; doc?: string }
   | { id: string; kind: 'diff'; at: number; path: string; diff: string; added: number; removed: number }
   | { id: string; kind: 'accounts'; at: number; machines: AcctMachine[] }
+// Tokens one category of work used. read = cache read (context re-read), fresh = input + cache write,
+// out = output, w = weighted (input + 1.25 x cache write + 0.1 x cache read + 5 x output), n = model turns.
+export type TokenRow = { label: string; read: number; fresh: number; out: number; w: number; n: number }
 export type Spent = { calls: number; input: number; output: number }
 export type DecisionTag = 'shortcut' | 'durable' | 'risk-live' | 'risk-deps'
 export type DecisionOption = { name: string; consequence: string; tags: DecisionTag[]; tagWhy?: Partial<Record<DecisionTag, string>>; tagFix?: Partial<Record<DecisionTag, string>>; tradeoffs?: string[]; recommended: boolean }

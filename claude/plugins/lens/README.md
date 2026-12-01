@@ -49,8 +49,16 @@ failed, the slowest step and its time, the card count, and how many decisions ac
   Flashcards are captioned **◇ flashcard · real concept**; everything else **✦ for fun**. Cards that
   carry information about your work say **▤ data:** and where it comes from. The same packs work in
   any terminal through the `fun` command (`fun/README.md`).
-- **Where the time went:** horizontal bars of time spent reading code, editing, testing, git, network work, running
-  commands, waiting and subagents, shown with each work map and with `/lens time`.
+- **Where the time went:** horizontal bars of time spent reading code, editing, testing, building, git, network work,
+  running commands, waiting, messaging and status, and subagents, shown with each work map and with `/lens time`.
+- **Where the tokens went:** the same kinds of work, measured in tokens from the session's own transcript. Each model
+  turn's usage goes to the tool calls that turn made, split evenly; a turn with no tool call is "thinking & replying".
+  Each row shows its share of the weighted total and its context re-read (cache read), new input (input plus cache
+  write) and output. Weighted = input + 1.25 x cache write + 0.1 x cache read + 5 x output. A headline line gives
+  "doing the work" (editing, reading code, testing, building) against "overhead" (waiting and polling, git and PR
+  housekeeping, bus and agent messaging, status and task writing); subagents' own transcripts are one extra row.
+  The transcript is read forward from a cursor, never re-read. Shown with each work map, with `/lens time`, and with
+  `/lens tokens` (`/lens tokens <session id or transcript path>` for another session).
 
 ## Work maps
 
