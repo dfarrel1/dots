@@ -14,6 +14,8 @@ Usage comes from `claude -p /usage` run once per account. That spawns a claude p
 only `collect` runs it: at most every 10 minutes, under a lock, in the background. Every view reads the cache:
   ~/.claude/lens/accounts/<computer>.json     one file per computer (this one, and copies fetched from the
                                               computers in "machines" of ~/.claude/lens/config.json over ssh)
+A computer with several ssh names (one on the home network, one elsewhere) lists them in the config,
+tried in order: "routes": {"<machine>": ["<alias>", "<alias>"]}; session-top uses the same list.
 A cache older than 30 minutes is shown as stale. Off switch: CLAUDE_ACCOUNTS=off, or "accounts": false in
 ~/.claude/lens/config.json. Defined in dfarrel1/dots claude/plugins/agent-workflow/bin/claude-accounts.
 """
@@ -204,6 +206,16 @@ def parse_usage(text, now=None):
     return limits
 
 
+def claude_bin():
+    """claude from CLAUDE_BIN, PATH, or the usual install folders (an ssh command gets a bare PATH)."""
+    import shutil
+    for c in [os.environ.get("CLAUDE_BIN"), shutil.which("claude"), os.path.join(HOME, ".local", "bin", "claude"),
+              os.path.join(HOME, ".claude", "local", "claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]:
+        if c and os.access(c, os.X_OK):
+            return c
+    return "claude"
+
+
 def run_usage(name, folder, timeout=90):
     env = dict(os.environ)
     env.pop("ANTHROPIC_API_KEY", None)  # otherwise it reports API-key usage, not the subscription's
@@ -215,7 +227,7 @@ def run_usage(name, folder, timeout=90):
     work = os.path.join(CACHE_DIR, "probe")  # an empty folder: no project settings, nothing to trust
     os.makedirs(work, exist_ok=True)
     try:
-        r = subprocess.run(["claude", "-p", "/usage", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "project"],
+        r = subprocess.run([claude_bin(), "-p", "/usage", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "project"],
                            cwd=work, env=env, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
         limits = parse_usage(r.stdout)
         if limits:
@@ -280,11 +292,36 @@ def remote_cmd(host):
     return f"if command -v claude-accounts >/dev/null 2>&1; then claude-accounts here; else python3 {here} here; fi"
 
 
+def routes(host):
+    """The ssh names to try for a machine, in order: "routes" in the lens config, else the machine name itself."""
+    r = config().get("routes")
+    r = r.get(host) if isinstance(r, dict) else None
+    if isinstance(r, str):
+        r = [r]
+    return [a for a in r if isinstance(a, str) and a] if isinstance(r, list) and r else [host]
+
+
+def ssh_run(host, cmd, timeout=25):
+    """Run cmd on a machine through the first of its routes that connects; returns (result, alias) or raises."""
+    err = "no route"
+    for alias in routes(host):
+        try:
+            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=4", alias, cmd],
+                               capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            err = f"{alias}: timed out"
+            continue
+        if r.returncode == 255:  # ssh itself failed (name, connect, auth): try the next route
+            err = (r.stderr.strip().splitlines() or [f"{alias}: ssh failed"])[-1]
+            continue
+        return r, alias
+    raise RuntimeError(err)
+
+
 def collect_remote(host):
     path = os.path.join(CACHE_DIR, host + ".json")
     try:
-        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, remote_cmd(host)],
-                           capture_output=True, text=True, timeout=25, stdin=subprocess.DEVNULL)
+        r, _ = ssh_run(host, remote_cmd(host))
         d = json.loads(r.stdout) if r.returncode == 0 else None
         if not isinstance(d, dict):
             raise RuntimeError((r.stderr.strip().splitlines() or [f"ssh exit {r.returncode}"])[-1])

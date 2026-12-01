@@ -8,6 +8,8 @@
 The command run on another computer is, first match wins: SESSION_TOP_REMOTE_CMD; "remote_cmd" in the
 config (one string for every host, or {"host": "command"}); else `session-top --json` when it is on that
 computer's PATH, falling back to this script's own path (relative to the home folder) there.
+A computer with several ssh names lists them in the config, tried in order (the last one that worked first):
+"routes": {"<machine>": ["<alias>", "<alias>"]}; claude-accounts reads the same list.
 
 Sessions are grouped by what they need: ◆ needs you (waiting on a question or permission), ● working,
 ○ waiting for your next message. Sessions quiet for over 30 minutes and those stopped at a usage limit
@@ -205,11 +207,32 @@ class Remote(threading.Thread):
         super().__init__(daemon=True)
         self.host, self.every, self.rows, self.at, self.err = host, every, [], 0.0, ""
 
+    def ssh(self, cmd):
+        """Through the machine's routes ("routes" in the lens config, shared with claude-accounts), the last good one first."""
+        if ACCT:
+            names = ACCT.routes(self.host)
+        else:
+            names = [self.host]
+        good = getattr(self, "good", None)
+        if good in names:
+            names = [good] + [n for n in names if n != good]
+        r = None
+        for alias in names:
+            try:
+                r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=4", alias, cmd], capture_output=True, text=True, timeout=25)
+            except subprocess.TimeoutExpired:
+                continue
+            if r.returncode != 255:
+                self.good = alias
+                return r
+        if r is None:
+            raise RuntimeError("ssh timed out on every route")
+        return r
+
     def run(self):
         while True:
             try:
-                r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", self.host, remote_cmd(self.host)],
-                                   capture_output=True, text=True, timeout=25)
+                r = self.ssh(remote_cmd(self.host))
                 if r.returncode == 0:
                     self.rows, self.at, self.err = json.loads(r.stdout), time.time(), ""
                 else:
