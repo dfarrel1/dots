@@ -230,6 +230,40 @@ else
     touch "$STATE_DIR/claude_complete"
 fi
 
+# Antigravity CLI (`agy`) check
+if command -v agy &> /dev/null; then
+    echo "   ✅ Antigravity CLI (agy): Already installed."
+else
+    echo "   ℹ️  Antigravity CLI (agy) not found — install from your Google Antigravity account to use Gemini/AGY harnesses."
+fi
+
+# foremAIn (harness-neutral guards, tracks, bus, sessions across Claude, Gemini/AGY, Codex, Orca)
+FOREMAIN_DIR="${FOREMAIN_DIR:-$HOME/src/github.com/dfarrel1/foremain}"
+if [[ -f "$STATE_DIR/foremain_complete" ]]; then
+    echo "   ✅ foremAIn: Skipped."
+elif command -v foremain &> /dev/null; then
+    echo "   ✅ foremAIn: Already installed ($(command -v foremain))."
+    touch "$STATE_DIR/foremain_complete"
+elif [[ -d "$FOREMAIN_DIR/crates/foremain" ]]; then
+    source "$HOME/.cargo/env" 2>/dev/null || true
+    if command -v cargo &> /dev/null; then
+        echo "   -> Building & installing foremAIn (foremain + abusd) from $FOREMAIN_DIR..."
+        (cd "$FOREMAIN_DIR" && cargo build --release --locked -p foremain -p abusd)
+        mkdir -p "$HOME/.local/bin"
+        install -m 0755 "$FOREMAIN_DIR/target/release/foremain" "$HOME/.local/bin/foremain"
+        install -m 0755 "$FOREMAIN_DIR/target/release/abusd" "$HOME/.local/bin/abusd"
+        echo "   -> Wire harnesses when ready:"
+        echo "      foremain adapter install antigravity --user --apply"
+        echo "      foremain adapter install gemini --user --apply"
+        echo "      foremain adapter install git --apply"
+        touch "$STATE_DIR/foremain_complete"
+    else
+        echo "   ⚠️  foremAIn: cargo missing — re-run after Rust is on PATH."
+    fi
+else
+    echo "   ℹ️  foremAIn repo not cloned at $FOREMAIN_DIR yet — clone github.com/dfarrel1/foremain and re-run newcomp.sh."
+fi
+
 # Environment Config (Restored)
 echo "🌍 Configuring Environment..."
 SHELL_RC="$HOME/.bashrc"
