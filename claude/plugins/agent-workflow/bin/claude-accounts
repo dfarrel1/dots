@@ -21,7 +21,9 @@ A cache older than 30 minutes is shown as stale. Off switch: CLAUDE_ACCOUNTS=off
 ~/.claude/lens/config.json.
 
 Bus health comes from `abus health --json`, run by `bus-collect` in the background at most every 2 minutes into
-~/.claude/lens/bus-health.json; `bus` reads that file. Without abus there is no file and nothing to show.
+~/.claude/lens/bus-health.json; `bus` reads that file. abus is found on PATH, else in ~/.local/bin, ~/bin or
+~/.cargo/bin (an ssh command gets a bare PATH); ABUS_BIN overrides. Without abus there is no file and nothing to show.
+`here` carries this computer's bus lines, so session-top on another computer shows them under this one's name.
 Defined in dfarrel1/dots claude/plugins/agent-workflow/bin/claude-accounts.
 """
 import glob, json, os, re, shlex, shutil, socket, subprocess, sys, time
@@ -390,6 +392,8 @@ def here():
         d = {"machine": machine_name(), "at": 0, "accounts": [{"name": n, "email": account_email(f), "usage": {"ok": False, "error": "not collected yet"}} for n, f in config_dirs()]}
     d["sessions"] = live_sessions()
     d["machine"] = machine_name()
+    bus_kick(wait=5)
+    d["bus"] = bus_health()  # this computer's view of its buses; other computers show it under its name
     return d
 
 
@@ -428,6 +432,15 @@ def _objects(text):
         out.append(obj)
 
 
+def abus_bin():
+    """abus from ABUS_BIN, PATH, or the usual install folders (an ssh command gets a bare PATH); None when absent."""
+    for c in [os.environ.get("ABUS_BIN"), shutil.which("abus"), os.path.join(HOME, ".local", "bin", "abus"),
+              os.path.join(HOME, "bin", "abus"), os.path.join(HOME, ".cargo", "bin", "abus")]:
+        if c and os.access(c, os.X_OK):
+            return c
+    return None
+
+
 def bus_collect():
     if age(BUS_LOCK) < 60:
         return
@@ -436,7 +449,7 @@ def bus_collect():
         f.write(str(os.getpid()))
     try:
         try:
-            r = subprocess.run(["abus", "health", "--json"], capture_output=True, text=True, timeout=20)
+            r = subprocess.run([abus_bin() or "abus", "health", "--json"], capture_output=True, text=True, timeout=20)
         except FileNotFoundError:
             if os.path.exists(BUS_FILE):
                 os.remove(BUS_FILE)
@@ -458,7 +471,7 @@ def bus_collect():
 def bus_kick(wait=0):
     """Start a bus-health collector in the background when its cache is due. With wait, give it that many seconds
     to finish, so the reading that follows is the new one rather than a cache minutes old."""
-    if not shutil.which("abus"):
+    if not abus_bin():
         if os.path.exists(BUS_FILE):
             os.remove(BUS_FILE)
         return
@@ -507,9 +520,20 @@ def bus_health(now=None):
         level = "alert" if quiet > BUS_ALERT_S else "warn" if quiet > BUS_WARN_S or warn else "ok"
         if warn:
             line += f" ({'; '.join(warn)})"
-        out.append({"bus": bus, "peer": best[0] if best else None, "last": best[1] if best else None,
+        out.append({"bus": bus, "peer": best[0] if best else None, "last": best[1] if best else None, "warn": warn,
                     "quiet": None if quiet == float("inf") else int(quiet), "level": level, "line": line})
     return out
+
+
+def bus_refresh(e, now=None):
+    """An entry read earlier (another computer's copied cache) with its quiet time, level and line as of now."""
+    if not isinstance(e, dict) or e.get("last") is None:
+        return e
+    now = now or time.time()
+    quiet, warn = now - e["last"], e.get("warn") or []
+    line = f"bus {e.get('bus', '?')}: last from {e.get('peer')} {ago(now, e['last'])}" + (f" ({'; '.join(warn)})" if warn else "")
+    level = "alert" if quiet > BUS_ALERT_S else "warn" if quiet > BUS_WARN_S or warn else "ok"
+    return {**e, "quiet": int(quiet), "level": level, "line": line}
 
 
 # ── text ──
