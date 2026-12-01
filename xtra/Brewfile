@@ -162,8 +162,9 @@ brew "groovy"
 brew "jfrog-cli"
 
 ### flutter stuff
-brew "asdf"
-cask "android-sdk"
+brew "flutter"
+brew "cocoapods"
+brew "firebase-cli"
 cask "android-studio"
 
 # personal apps
@@ -213,3 +214,9 @@ cask "libreoffice"
 cask "meshlab"
 cask "microsoft-word"
 cask "session-manager-plugin"
+
+# YubiKey and offline-CA tooling: `ykman` manages PIV and FIDO2 keys
+# (firmware checks, management key, PIN and PUK rotation); `age` encrypts
+# files to a key or passphrase.
+brew "ykman"
+brew "age"
