@@ -19,7 +19,9 @@ real exchange and the last 10 minutes of activity (█ working, ▁ idle), then 
 ACCOUNTS (top): per computer, each Claude account, the sessions using it, its usage limits with reset times,
 and MAXED with the reset time when a limit is at 100%. Read from the cache claude-accounts keeps (it runs
 `claude -p /usage` at most every 10 minutes, in the background); never from the draw loop. Off with
-CLAUDE_ACCOUNTS=off or "accounts": false in the lens config.
+CLAUDE_ACCOUNTS=off or "accounts": false in the lens config. Under its heading, one line per agent bus
+("bus team: last from desk-2 1m", from `claude-accounts bus`, cached at most every 2 minutes): warn colour when
+quiet past 15 minutes, alert colour past an hour; nothing when abus is absent.
 
 Keys: ↑/↓ select · space opens or closes a session (last question and reply) · o open its tab (this Mac, iTerm2)
       a all / recent · m one computer at a time · u accounts · q quit
@@ -247,7 +249,7 @@ class Accounts(threading.Thread):
 
     def __init__(self, every=30):
         super().__init__(daemon=True)
-        self.every, self.data = every, []
+        self.every, self.data, self.bus = every, [], []
 
     def run(self):
         while True:
@@ -256,6 +258,11 @@ class Accounts(threading.Thread):
                 self.data = ACCT.everything()
             except Exception:
                 pass
+            try:  # agent bus health: its own cache, refreshed at most every 2 minutes; empty without abus
+                ACCT.bus_kick(wait=5)
+                self.bus = ACCT.bus_health()
+            except Exception:
+                self.bus = []
             time.sleep(self.every)
 
 
@@ -473,9 +480,11 @@ def ui(stdscr, hosts):
                     para = para.replace("**", "").strip(" -")
                     if para:
                         lines.append(("  " + para.split(". ")[0][: W - 4], 0, False, None))
-        if accts and show_accounts and accts.data:
-            ahead, alines = accounts_lines(accts.data, rows, me, now, W, (R, curses.A_DIM, curses.A_BOLD))
-            lines.append((" ACCOUNTS  usage " + " · ".join(ahead) + "   u hides", curses.A_BOLD, False, None))
+        if accts and show_accounts and (accts.data or accts.bus):
+            ahead, alines = accounts_lines(accts.data, rows, me, now, W, (R, curses.A_DIM, curses.A_BOLD)) if accts.data else ([], [])
+            lines.append(((" ACCOUNTS  usage " + " · ".join(ahead) + "   u hides")[: W - 1], curses.A_BOLD, False, None))
+            # one line per agent bus: warn colour when quiet past 15 minutes, alert colour past an hour
+            lines += [(f"   {b['line']}"[: W - 1], R | curses.A_BOLD if b["level"] == "alert" else Y if b["level"] == "warn" else curses.A_DIM, False, None) for b in accts.bus]
             lines += [(t, a, False, m) for t, a, m in alines]
         si = -1
         heads = {}  # machine -> its heading line, pinned at the top while that computer's rows scroll by

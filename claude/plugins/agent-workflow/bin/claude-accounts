@@ -5,6 +5,7 @@
   claude-accounts --json      the same, as JSON (what lens shows)
   claude-accounts here        this computer only, as JSON, with its live sessions (what other computers read)
   claude-accounts collect     refresh the caches now if they are due (session-top and lens start this)
+  claude-accounts bus         one line per agent bus: "bus team: last from desk-2 1m" (--json: the same as data)
 
 Accounts on a computer: the default config folder (~/.claude) and every ~/.claude-acct-<name>/ folder; the
 name comes from the folder and the email from that folder's .claude.json (oauthAccount.emailAddress, nothing
@@ -17,9 +18,13 @@ only `collect` runs it: at most every 10 minutes, under a lock, in the backgroun
 A computer with several ssh names (one on the home network, one elsewhere) lists them in the config,
 tried in order: "routes": {"<machine>": ["<alias>", "<alias>"]}; session-top uses the same list.
 A cache older than 30 minutes is shown as stale. Off switch: CLAUDE_ACCOUNTS=off, or "accounts": false in
-~/.claude/lens/config.json. Defined in dfarrel1/dots claude/plugins/agent-workflow/bin/claude-accounts.
+~/.claude/lens/config.json.
+
+Bus health comes from `abus health --json`, run by `bus-collect` in the background at most every 2 minutes into
+~/.claude/lens/bus-health.json; `bus` reads that file. Without abus there is no file and nothing to show.
+Defined in dfarrel1/dots claude/plugins/agent-workflow/bin/claude-accounts.
 """
-import glob, json, os, re, shlex, socket, subprocess, sys, time
+import glob, json, os, re, shlex, shutil, socket, subprocess, sys, time
 
 HOME = os.path.expanduser("~")
 LENS = os.path.join(HOME, ".claude", "lens")
@@ -402,6 +407,111 @@ def everything():
     return out
 
 
+# ── agent bus health: one line per bus, from a cache `abus health --json` refreshes at most every 2 minutes ──
+
+BUS_FILE = os.path.join(LENS, "bus-health.json")
+BUS_LOCK = BUS_FILE + ".lock"
+BUS_EVERY_S = 2 * 60
+BUS_WARN_S = 15 * 60       # quiet this long: warn colour
+BUS_ALERT_S = 60 * 60      # quiet this long: alert colour
+
+
+def _objects(text):
+    """`abus health --json` prints one JSON object per bus, one after another."""
+    dec, i, out = json.JSONDecoder(), 0, []
+    while True:
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i >= len(text):
+            return out
+        obj, i = dec.raw_decode(text, i)
+        out.append(obj)
+
+
+def bus_collect():
+    if age(BUS_LOCK) < 60:
+        return
+    os.makedirs(LENS, exist_ok=True)
+    with open(BUS_LOCK, "w") as f:
+        f.write(str(os.getpid()))
+    try:
+        try:
+            r = subprocess.run(["abus", "health", "--json"], capture_output=True, text=True, timeout=20)
+        except FileNotFoundError:
+            if os.path.exists(BUS_FILE):
+                os.remove(BUS_FILE)
+            return
+        except subprocess.TimeoutExpired:
+            return  # keep the last reading; its age shows
+        try:
+            buses = _objects(r.stdout)  # exit 1 means a bus warns; the objects are still printed
+        except ValueError:
+            return
+        write_json(BUS_FILE, {"at": time.time(), "buses": buses})
+    finally:
+        try:
+            os.remove(BUS_LOCK)
+        except Exception:
+            pass
+
+
+def bus_kick(wait=0):
+    """Start a bus-health collector in the background when its cache is due. With wait, give it that many seconds
+    to finish, so the reading that follows is the new one rather than a cache minutes old."""
+    if not shutil.which("abus"):
+        if os.path.exists(BUS_FILE):
+            os.remove(BUS_FILE)
+        return
+    if age(BUS_FILE) >= BUS_EVERY_S and age(BUS_LOCK) >= 60:
+        p = subprocess.Popen([sys.executable, SELF, "bus-collect"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        if wait:
+            try:
+                p.wait(timeout=wait)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+def ago(now, t):
+    s = max(0, int(now - t))
+    return f"{s}s" if s < 60 else f"{s // 60}m" if s < 3600 else f"{s // 3600}h" if s < 86400 else f"{s // 86400}d"
+
+
+def bus_health(now=None):
+    """One entry per bus: {bus, peer, last, quiet, level, line}; [] without abus or a cache. Same rule as foremAIn's
+    bus line: the peer heard from most recently (newest of last event and last canary); warn when abusd stopped
+    updating, a peer was never heard or drifts. level: ok, warn (quiet past 15 min or a warning), alert (past 1 h)."""
+    now = now or time.time()
+    try:
+        buses = json.load(open(BUS_FILE)).get("buses", [])
+    except Exception:
+        return []
+    out = []
+    for v in buses:
+        bus, stale = v.get("bus", "?"), v.get("stale_after") or 900
+        warn = ["abusd stopped updating"] if now - (v.get("updated") or 0) > stale else []
+        best = None
+        for name, p in sorted((v.get("peers") or {}).items()):
+            ts = [p.get(k) for k in ("last_event", "last_canary") if isinstance(p.get(k), (int, float))]
+            if not ts:
+                warn.append(f"{name} never heard")
+            elif best is None or max(ts) > best[1]:
+                best = (name, max(ts))
+            if p.get("drift") not in (None, False):
+                warn.append(f"config drift with {name}")
+        if best:
+            quiet = now - best[1]
+            line = f"bus {bus}: last from {best[0]} {ago(now, best[1])}"
+        else:
+            quiet, line = float("inf"), f"bus {bus}: no peer heard"
+        level = "alert" if quiet > BUS_ALERT_S else "warn" if quiet > BUS_WARN_S or warn else "ok"
+        if warn:
+            line += f" ({'; '.join(warn)})"
+        out.append({"bus": bus, "peer": best[0] if best else None, "last": best[1] if best else None,
+                    "quiet": None if quiet == float("inf") else int(quiet), "level": level, "line": line})
+    return out
+
+
 # ── text ──
 
 def until(t, now=None):
@@ -450,6 +560,14 @@ def summarize(d, now=None):
 def main(argv):
     if "-h" in argv or "--help" in argv:
         print(__doc__.strip())
+        return
+    if argv[:1] == ["bus-collect"]:
+        bus_collect()
+        return
+    if argv[:1] == ["bus"]:
+        bus_kick(wait=5)
+        h = bus_health()
+        print(json.dumps(h) if "--json" in argv else "\n".join(x["line"] for x in h))
         return
     if not enabled():
         print("[]" if "--json" in argv or "here" in argv else "accounts view is off (CLAUDE_ACCOUNTS or \"accounts\" in lens config)")
