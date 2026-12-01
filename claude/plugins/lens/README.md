@@ -69,6 +69,16 @@ injected into sessions. Each computer also runs `session-recover publish` (the M
 Linux a user service), so every live session on every computer appears in the overview, with its full work map where
 lens has built one and a basic report (last prompt, last reply, idle time) otherwise.
 
+## Accounts
+
+`/lens accounts`, and the top of the Overwatch tab, show each computer's Claude accounts (the default `~/.claude` and
+every `~/.claude-acct-<name>/`): the email, the sessions using it, the 5-hour and weekly limits with their reset times,
+and MAXED with the reset time and the time left when a limit is at 100%. The data comes from `claude-accounts`
+(agent-workflow/bin), whose collector runs `claude -p /usage` per account at most every 10 minutes under a lock and
+writes `~/.claude/lens/accounts/<computer>.json`; copies of other computers' caches arrive there over ssh (the
+`machines` in `~/.claude/lens/config.json`). lens only starts the collector and reads the cache; past 30 minutes a
+cache shows as stale. Off: `CLAUDE_ACCOUNTS=off` or `"accounts": false` in the config.
+
 ## Overwatch
 
 One tab, **◉ OVERWATCH**, holds the needs-you queue, raises a macOS notification per new ask, and shows every

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Ask, AskView, Card, DecisionOption, DecisionTag, Evidence, FileRef, FileView, KeyRange, MapItem, Mode, SessionMap, Snippet, Spent, WorkMap } from '../types'
+import type { AcctMachine, AcctView, Ask, AskView, Card, DecisionOption, DecisionTag, Evidence, FileRef, FileView, KeyRange, MapItem, Mode, SessionMap, Snippet, Spent, WorkMap } from '../types'
 
 // lens: makes a Claude Code session watchable.
 //   guide — narrated cards written by a small model from the session's own reasoning and tool
@@ -31,6 +31,7 @@ const spark = (xs: number[]) => {
 }
 const asksAtom = atom({ plugin: 'lens', key: 'asks' } as const, [] as Ask[], { shape: 'asks-1' })
 const askViewAtom = atom({ plugin: 'lens', key: 'askView' } as const, { selected: null } as AskView, { shape: 'askview-1' })
+const acctAtom = atom({ plugin: 'lens', key: 'accounts' } as const, { at: 0, machines: [], missing: false } as AcctView, { shape: 'accounts-1' })
 const spentAtom = atom({ plugin: 'lens', key: 'spent' } as const, { calls: 0, input: 0, output: 0 } as Spent, { shape: 'spent-1' })
 
 const NARRATOR_MODEL = 'haiku'
@@ -733,6 +734,76 @@ const bar = (items: MapItem[], width = 20) => {
 }
 const MARK: Record<string, string> = { done: '✓', active: '●', todo: '○', blocked: '✗' }
 
+// ── accounts: which Claude accounts each computer has, the sessions on them, usage limits and resets ──
+// All of it comes from `claude-accounts` (dfarrel1/dots agent-workflow/bin). Its collector runs `claude -p /usage`
+// per account at most every 10 minutes under a lock and writes ~/.claude/lens/accounts/<computer>.json (other
+// computers' copies arrive there over ssh). lens never runs /usage and never calls anything from a draw: the clock
+// starts the collector (it exits at once when nothing is due) and reads the cache into an atom; draws read the atom.
+// Off: CLAUDE_ACCOUNTS=off or "accounts": false in ~/.claude/lens/config.json (claude-accounts honours both).
+const ACCT_STALE_MS = 30 * 60_000
+async function kickAccounts($: any) {
+  await sh($, ['sh', '-c', 'command -v claude-accounts >/dev/null 2>&1 && { nohup claude-accounts collect >/dev/null 2>&1 & }; true'])
+}
+async function refreshAccounts($: any) {
+  const r = await sh($, ['claude-accounts', '--json'])
+  if (r.exitCode !== 0) { await update($, acctAtom, v => ({ ...v, missing: true })); return }
+  try {
+    const machines = JSON.parse(r.stdout)
+    if (Array.isArray(machines)) await update($, acctAtom, () => ({ at: Date.now(), machines: machines as AcctMachine[], missing: false }))
+  } catch {}
+}
+const localTime = (sec: number) => {
+  const d = new Date(sec * 1000), now = new Date()
+  const hm = d.toTimeString().slice(0, 5)
+  return d.toDateString() === now.toDateString() ? hm : `${d.toDateString().slice(0, 3)} ${hm}`
+}
+const untilTxt = (sec: number) => {
+  const s = Math.max(0, Math.round(sec - Date.now() / 1000))
+  return s >= 86400 ? `${Math.floor(s / 86400)}d${Math.floor((s % 86400) / 3600)}h` : `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`
+}
+// The accounts block, shared by the Overwatch pane and the /lens accounts card.
+function accountsBlock(Box: any, Text: any, machines: AcctMachine[], key: string) {
+  if (!machines.length) return <Text dimColor>No account data yet: claude-accounts writes it within a minute or two.</Text>
+  const width = Math.min(44, Math.max(10, ...machines.flatMap(m => m.accounts.map(a => `${a.name}  ${a.email}`.trim().length))))
+  return (
+    <Box flexDirection="column">
+      {machines.map((m, mi) => {
+        const ageMs = m.at ? Date.now() - m.at * 1000 : Infinity
+        const by = new Map<string, string[]>()
+        for (const s of m.sessions ?? []) by.set(s.account, [...(by.get(s.account) ?? []), s.session])
+        return (
+          <Box key={`${key}m${mi}`} flexDirection="column">
+            <Text><Text bold>▌{m.machine}</Text><Text dimColor>  usage {m.at ? `${Math.floor(ageMs / 60_000)}m ago` : 'not collected yet'}</Text>{ageMs > ACCT_STALE_MS && m.at ? <Text color="yellow"> stale</Text> : null}{m.fetchError ? <Text dimColor>  (copy failed: {clip(m.fetchError, 50)})</Text> : null}</Text>
+            {m.accounts.map((a, ai) => {
+              const u = a.usage || { ok: false }
+              const limits = u.ok ? u.limits ?? [] : []
+              const maxed = limits.filter(l => l.pct >= 100)
+              const ss = by.get(a.name) ?? []
+              return (
+                <Box key={`${key}m${mi}a${ai}`} flexDirection="column">
+                  <Text>
+                    <Text color={maxed.length ? 'yellow' : undefined} bold={!!maxed.length} dimColor={!maxed.length && !ss.length}>  {maxed.length ? '⏸' : ' '} {clip(`${a.name}  ${a.email}`.trim(), width).padEnd(width + 2)}</Text>
+                    {u.ok ? limits.map((l, li) => <Text key={`l${li}`} color={l.pct >= 100 ? 'yellow' : l.pct >= 80 ? 'cyan' : undefined}>{li ? '  ·  ' : ''}{l.short} {Math.round(l.pct)}%{l.resetAt ? <Text dimColor> ↻{localTime(l.resetAt)}</Text> : null}</Text>) : <Text dimColor>usage unknown</Text>}
+                    {u.stale ? <Text dimColor>  (last good reading)</Text> : null}
+                    <Text dimColor>   {ss.length ? `${ss.length} session${ss.length === 1 ? '' : 's'}: ${clip(ss.join(', '), 60)}` : 'no sessions'}</Text>
+                  </Text>
+                  {maxed.map((l, li) => <Text key={`x${li}`} color="yellow" bold>{'      '}MAXED {l.short} · {l.resetAt ? `resets ${localTime(l.resetAt)} (in ${untilTxt(l.resetAt)})` : l.resetText || 'reset time unknown'}</Text>)}
+                </Box>
+              )
+            })}
+          </Box>
+        )
+      })}
+    </Box>
+  )
+}
+async function accountsCard($: any) {
+  await refreshAccounts($)
+  const v = await read($, acctAtom)
+  await addCard($, { id: `u${uid()}`, kind: 'accounts', at: Date.now(), machines: v.machines })
+  return v
+}
+
 
 // ── The break rotation: one dotted-frame card at most every 15 minutes, never about the work ──
 // Decks: `mind` (real quotes with a visualization), `fresh` (made now by the model, never a quote),
@@ -1089,6 +1160,10 @@ export const register: Register = on => {
         // keep the live view's summary fresh from whichever session gets there first: one small model call per
         // 15 minutes across all sessions on this computer (file age + a 3-minute lock), none when nothing changed
         if (await overviewDue($)) await buildOverview($, false, true)
+        // accounts: any session starts the collector (it exits at once unless its 10-minute cache is due);
+        // only the Overwatch tab, which draws the accounts block, reads the cache every minute
+        await kickAccounts($)
+        if (((await $.store.get('notifier')) as string | undefined) === me.sessionId) await refreshAccounts($)
         if (((await $.store.get('notifier')) as string | undefined) !== me.sessionId) return
         if (Date.now() - lastFleet >= 30 * 60_000) { lastFleet = Date.now(); await fleetCard($, false) }
         if (Date.now() - lastInactive >= 60 * 60_000) { lastInactive = Date.now(); await fleetCard($, true) }
@@ -1174,6 +1249,11 @@ export const register: Register = on => {
       const ok = lastPlace?.isPlaced
       return { text: ok ? 'Overview of every session on every computer, above (maps built on request for sessions that had none).' : `The overview card was not drawn: ${lastPlace?.reason ?? 'no answer from the engine'}` }
     }
+    if (verb === 'accounts') {
+      const v = await accountsCard($)
+      if (v.missing) return { text: 'claude-accounts is not on PATH here (dfarrel1/dots claude/plugins/agent-workflow/bin), so there is no account data to show.' }
+      return { text: 'Claude accounts on every computer, above: the sessions on each, usage limits with reset times, MAXED when a limit is at 100%.' }
+    }
     if (verb === 'art') return artCommand($, rest)
     if (verb === 'time') {
       await timeCard($)
@@ -1237,6 +1317,7 @@ export const register: Register = on => {
         '/lens overwatch [close]   make this tab Overwatch (queue + cross-session maps); close it on purpose\n' +
         '/lens art   a small on-topic ASCII piece     /lens time   where this session\'s time went, as bars\n' +
         '/lens overview   every session on every computer: progress, current step, ETA, idle time, and a short summary\n' +
+        '/lens accounts   Claude accounts per computer: sessions on each, usage limits, MAXED with the reset time\n' +
         '/lens bus <name>   the agent bus that carries maps and asks between computers\n' +
         '/lens asks   the needs-you queue: open decisions from every session, answer in one place\n' +
         '/lens doc [code]   a one-page HTML explainer of a decision by its code, opened in the browser\n' +
@@ -1316,12 +1397,15 @@ export const register: Register = on => {
     const asks = await read($, asksAtom)
     const v = await read($, askViewAtom)
     const sel = v.selected ? asks.find(a => a.id === v.selected) : undefined
+    const acct = await read($, acctAtom)
+    const acctBlock = acct.machines.length ? <Box flexDirection="column" marginBottom={1}><Text bold>ACCOUNTS</Text>{accountsBlock(Box, Text, acct.machines, 'pane')}</Box> : null
     const badge = (a: Ask) => (a.cls === 'accountability' ? <Text backgroundColor="yellow" color="black" bold> YOUR CALL </Text> : <Text backgroundColor="magenta" color="white" bold> DESIGN </Text>)
     const age = (a: Ask) => dur(Date.now() - a.at)
     if (!sel) {
-      if (!asks.length) return <Text dimColor>Nothing needs you right now. Asks appear here when any session is waiting on a decision.</Text>
+      if (!asks.length) return <Box flexDirection="column">{acctBlock}<Text dimColor>Nothing needs you right now. Asks appear here when any session is waiting on a decision.</Text></Box>
       return (
         <Box flexDirection="column">
+          {acctBlock}
           <Text dimColor>{asks.length} open · your-call first, then oldest · press a number</Text>
           {asks.slice(0, 9).map((a, i) => (
             <Button key={`a${i}`} hotkey={String(i + 1)} plain onPress={() => update($, askViewAtom, () => ({ selected: a.id }))}>
@@ -1564,6 +1648,15 @@ function drawCard($: any, card: Card, ui: any) {
               })()}
             </Box>
           ))}
+        </Box>
+      )
+    }
+
+    if (card.kind === 'accounts') {
+      return (
+        <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1}>
+          <Text><Text bold color="cyan">◉ ACCOUNTS · every computer</Text><Text dimColor>  {hhmmss(card.at)} · usage from each computer's cache (refreshed at most every 10 min)</Text></Text>
+          {accountsBlock(Box, Text, card.machines, card.id)}
         </Box>
       )
     }

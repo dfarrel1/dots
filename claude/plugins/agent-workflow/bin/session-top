@@ -14,8 +14,13 @@ Sessions are grouped by what they need: ◆ needs you (waiting on a question or 
 fold into one line per project (a shows them); sessions you named always show. Each session takes two lines: its name, computer, time since its last
 real exchange and the last 10 minutes of activity (█ working, ▁ idle), then its latest reply.
 
+ACCOUNTS (top): per computer, each Claude account, the sessions using it, its usage limits with reset times,
+and MAXED with the reset time when a limit is at 100%. Read from the cache claude-accounts keeps (it runs
+`claude -p /usage` at most every 10 minutes, in the background); never from the draw loop. Off with
+CLAUDE_ACCOUNTS=off or "accounts": false in the lens config.
+
 Keys: ↑/↓ select · space opens or closes a session (last question and reply) · o open its tab (this Mac, iTerm2)
-      a all / recent · m one computer at a time · q quit
+      a all / recent · m one computer at a time · u accounts · q quit
 
 Reads only local files and `ps` (and `ssh <host> session-top --json` for other computers); costs no
 model calls. Defined in dfarrel1/dots claude/plugins/agent-workflow/bin/session-top.
@@ -29,6 +34,30 @@ SESSIONS = os.path.join(HOME, ".claude", "sessions")
 NAMES = os.path.join(HOME, ".claude", "session-recover", "tab-names.json")
 LENS_CONFIG = os.path.join(HOME, ".claude", "lens", "config.json")
 SELF = os.path.abspath(__file__)
+
+
+def _load_accounts_module():
+    """claude-accounts sits beside this script; without it the accounts panel is simply absent."""
+    try:
+        from importlib.machinery import SourceFileLoader
+        return SourceFileLoader("claude_accounts", os.path.join(os.path.dirname(SELF), "claude-accounts")).load_module()
+    except Exception:
+        return None
+
+
+ACCT = _load_accounts_module()
+
+
+def session_dirs():
+    """Session registries: the default config folder and every per-account one (~/.claude-acct-<name>)."""
+    roots = [os.path.join(HOME, ".claude")] + sorted(glob.glob(os.path.join(HOME, ".claude-acct-*")))
+    seen, out = set(), []
+    for r in roots:
+        rp = os.path.realpath(r)
+        if rp not in seen and os.path.isdir(r):
+            seen.add(rp)
+            out.append(r)
+    return out
 
 
 def remote_cmd(host):
@@ -133,15 +162,17 @@ def snapshot():
     except Exception:
         names = {}
     stats, rows, me = ps_stats(), [], machine_name()
-    for f in glob.glob(os.path.join(SESSIONS, "*.json")):
+    roots, seen = session_dirs(), set()
+    for f in [f for r in roots for f in glob.glob(os.path.join(r, "sessions", "*.json"))]:
         try:
             d = json.load(open(f))
         except Exception:
             continue
         sid, pid = d.get("sessionId"), d.get("pid")
-        if not sid or not pid_alive(pid):
+        if not sid or sid in seen or not pid_alive(pid):
             continue
-        paths = glob.glob(os.path.join(PROJECTS, "*", sid + ".jsonl"))
+        seen.add(sid)
+        paths = [p for r in roots for p in glob.glob(os.path.join(r, "projects", "*", sid + ".jsonl"))]
         info = tail_info(paths[0]) if paths else {"lastPrompt": "", "lastSaid": ""}
         active = os.path.getmtime(paths[0]) if paths else (d.get("updatedAt", 0) / 1000)
         nm = d.get("name") or ""
@@ -158,7 +189,13 @@ def snapshot():
         if state != "busy" and LIMIT_RE.search(info["lastSaid"][-400:]):
             state = "limit"
         cpu, rss = stats.get(str(pid), (0.0, 0))
-        rows.append({**info, "sessionId": sid, "machine": me, "session": label, "state": state, "pid": pid,
+        acct = ""
+        if ACCT:
+            try:
+                acct = ACCT.account_for_pid(pid, os.path.dirname(f))
+            except Exception:
+                acct = ""
+        rows.append({"account": acct, **info, "sessionId": sid, "machine": me, "session": label, "state": state, "pid": pid,
                      "active": active, "spoke": spoke, "named": bool(names.get(sid) or d.get("nameSource") == "user"), "cpu": cpu, "rss": rss, "cwd": d.get("cwd", "")})
     return rows
 
@@ -180,6 +217,67 @@ class Remote(threading.Thread):
             except Exception as e:
                 self.err = str(e)[:60]
             time.sleep(self.every)
+
+
+class Accounts(threading.Thread):
+    """Every computer's account cache, re-read every 30 s; starts the background collector when one is due."""
+
+    def __init__(self, every=30):
+        super().__init__(daemon=True)
+        self.every, self.data = every, []
+
+    def run(self):
+        while True:
+            try:
+                ACCT.kick()
+                self.data = ACCT.everything()
+            except Exception:
+                pass
+            time.sleep(self.every)
+
+
+def accounts_lines(data, rows, me, now, W, attrs):
+    """The ACCOUNTS panel: (text, attr, machine) lines; one per account, MAXED ones get a second line."""
+    R, DIM, BOLD = attrs
+    out, heads = [], []
+    stale_s = getattr(ACCT, "STALE_S", 1800)
+    iw = min(48, max([len(f"{a.get('name', '?')}  {a.get('email', '')}".strip()) for d in data for a in d.get("accounts", [])] or [10]))
+    for d in sorted(data, key=lambda d: (d.get("machine") != me, d.get("machine", ""))):
+        mach = d.get("machine", "?")
+        at = d.get("at") or 0
+        txt = f"{mach} {int((now - at) // 60)}m ago" if at else f"{mach} not collected yet"
+        if at and now - at > stale_s:
+            txt += " (stale)"
+        if d.get("fetchError"):
+            txt += " (copy failed)"
+        heads.append(txt)
+        live = [x for x in rows if x["machine"] == mach and x.get("account")]
+        by = defaultdict(list)
+        if live or mach == me:
+            for x in live:
+                by[x["account"]].append(x["session"])
+        else:  # rows from a computer whose session-top predates accounts: the cache's own session list
+            for s in d.get("sessions", []):
+                by[s.get("account", "default")].append(s.get("session", "?"))
+        mcol = f"{mach[:12]:<12}"
+        if not d.get("accounts"):
+            out.append(((f"   {mcol}   no accounts read yet" + (f": {d['fetchError']}" if d.get("fetchError") else ""))[: W - 1], DIM, mach))
+        for i, a in enumerate(d.get("accounts", [])):
+            u = a.get("usage") or {}
+            if u.get("ok"):
+                parts = [f"{l['short']} {l['pct']:.0f}%" + (f" ↻{ACCT.local_time(l['resetAt'], now)}" if l.get("resetAt") else "") for l in u.get("limits", [])]
+                use = "  ·  ".join(parts) + ("  (last good reading)" if u.get("stale") else "")
+            else:
+                use = "usage unknown"
+            ss = by.get(a.get("name"), [])
+            who = f"{len(ss)} session{'s' * (len(ss) != 1)}: " + ", ".join(ss) if ss else "no sessions"
+            mx = ACCT.maxed(a)
+            ident = f"{a.get('name', '?')}  {a.get('email', '')}".strip()
+            out.append((f"   {mcol if i == 0 else ' ' * 12} {'⏸' if mx else ' '} {ident[:iw]:<{iw}}  {use:<58}  {who}"[: W - 1], (R | BOLD) if mx else (0 if ss else DIM), mach))
+            for l in mx:
+                when = f"resets {ACCT.local_time(l['resetAt'], now)} (in {ACCT.until(l['resetAt'], now)})" if l.get("resetAt") else (l.get("resetText") or "reset time unknown")
+                out.append((f"{' ' * 19}MAXED {l['short']} · {when}"[: W - 1], R | BOLD, mach))
+    return heads, out
 
 
 def ago(t):
@@ -261,6 +359,10 @@ def ui(stdscr, hosts):
     remotes = [Remote(h) for h in hosts]
     for r in remotes:
         r.start()
+    accts = Accounts() if ACCT and ACCT.enabled() else None
+    if accts:
+        accts.start()
+    show_accounts = True
     hist = defaultdict(lambda: deque([None] * 10, maxlen=10))  # one cell per minute
     last_min, sel, show_all, only, opened, show_summary = None, 0, False, None, set(), True
     me = machine_name()
@@ -348,6 +450,10 @@ def ui(stdscr, hosts):
                     para = para.replace("**", "").strip(" -")
                     if para:
                         lines.append(("  " + para.split(". ")[0][: W - 4], 0, False, None))
+        if accts and show_accounts and accts.data:
+            ahead, alines = accounts_lines(accts.data, rows, me, now, W, (R, curses.A_DIM, curses.A_BOLD))
+            lines.append((" ACCOUNTS  usage " + " · ".join(ahead) + "   u hides", curses.A_BOLD, False, None))
+            lines += [(t, a, False, m) for t, a, m in alines]
         si = -1
         heads = {}  # machine -> its heading line, pinned at the top while that computer's rows scroll by
         cur_m = None
@@ -372,7 +478,8 @@ def ui(stdscr, hosts):
             spark = "".join(" " if v is None else ("█" if v else "▁") for v in hist[x["sessionId"]])
             m = maps.get(x["sessionId"])
             prog, cur = progress(m) if m else ("", None)
-            right = (f"{prog}  " if prog else "") + f"{ago(x.get('spoke', x['active']))} ago  {spark}"
+            multi = len({y.get("account") for y in rows if y["machine"] == x["machine"] and y.get("account")}) > 1
+            right = (f"{prog}  " if prog else "") + (f"[{x['account']}]  " if multi and x.get("account") else "") + f"{ago(x.get('spoke', x['active']))} ago  {spark}"
             name = x["session"]
             room = max(10, W - len(right) - 11)
             lines.append((f"     {mark} {name[:room]:<{room}}  {right}", (attr if not mine else attr | curses.A_REVERSE) | curses.A_BOLD, mine, cur_m))
@@ -411,7 +518,7 @@ def ui(stdscr, hosts):
                 stdscr.addnstr(2 + i, 1, (t.ljust(W - 1) if a & curses.A_REVERSE else t)[1:], W - 2, a)
             else:
                 stdscr.addnstr(2 + i, 0, t.ljust(W - 1) if a & curses.A_REVERSE else t, W - 1, a)
-        stdscr.addnstr(H - 1, 0, " ↑↓ select   space open/close   o open its tab   a all/recent   v summary   m computer   q quit ".ljust(W - 1), W - 1, curses.A_REVERSE)
+        stdscr.addnstr(H - 1, 0, " ↑↓ select   space open/close   o open its tab   a all/recent   v summary   u accounts   m computer   q quit ".ljust(W - 1), W - 1, curses.A_REVERSE)
         stdscr.refresh()
         ch = stdscr.getch()
         if ch in (ord("q"), 27):
@@ -428,6 +535,8 @@ def ui(stdscr, hosts):
             show_all = not show_all
         elif ch == ord("v"):
             show_summary = not show_summary
+        elif ch == ord("u"):
+            show_accounts = not show_accounts
         elif ch == ord("m"):
             opts = [None] + machines
             only = opts[(opts.index(only) + 1) % len(opts)] if only in opts else None
