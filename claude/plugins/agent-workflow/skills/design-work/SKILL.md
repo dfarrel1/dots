@@ -75,6 +75,8 @@ into a spec or writer brief.
 
 Test each sentence: **does it add information, or does it add tone?** Cut the tone.
 
+The full catalog of these habits for every kind of deliverable (documents, messages, PR text, figures, UI copy, terminal output), with a phrase scan, is the `unschmuckify` skill.
+
 ---
 
 ## 3. Cold-readable first, then the hard detail
