@@ -151,7 +151,7 @@ cask "1password/tap/1password-cli" # The official source for the CLI
 # Java (Modern Replacements)
 cask "temurin" # Replaces AdoptOpenJDK
 # Temurin 17 specifically: Android Gradle Plugin 8.x targets JDK 17, and
-# Gradle 8.9 (used by goat-client mobile/android/Shell) does not support
+# Gradle 8.9 (used by an Android app build) does not support
 # JDK 22+. Without this cask, `cask "temurin"` alone gives whatever the
 # current LTS is (JDK 25 as of 2026-05) and `./gradlew :app:assembleDebug`
 # fails with "What went wrong: 25.0.1". For Android workflows: set
