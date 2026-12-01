@@ -54,16 +54,23 @@ Every line lens prints is cut to the terminal width with `…`, so a burst of ou
   Flashcards are captioned **◇ flashcard · real concept**; everything else **✦ for fun**. Cards that
   carry information about your work say **▤ data:** and where it comes from. The same packs work in
   any terminal through the `fun` command (`fun/README.md`).
-- **Where the time went:** horizontal bars of time spent reading code, editing, testing, building, git, network work,
-  running commands, waiting, messaging and status, and subagents. One line on request (`/lens time`) or with the
-hourly work map; `/lens more <code>` shows the bars.
-- **Where the tokens went:** the same kinds of work, measured in tokens from the session's own transcript. Each model
-  turn's usage goes to the tool calls that turn made, split evenly; a turn with no tool call is "thinking & replying".
-  Each row shows its share of the weighted total and its context re-read (cache read), new input (input plus cache
-  write) and output. Weighted = input + 1.25 x cache write + 0.1 x cache read + 5 x output. A headline line gives
-  "doing the work" (editing, reading code, testing, building) against "overhead" (waiting and polling, git and PR
-  housekeeping, bus and agent messaging, status and task writing); subagents' own transcripts are one extra row.
-  The transcript is read forward from a cursor, never re-read. One line on request (`/lens tokens`, or
+- **What the work is:** one classifier for the time and token cards, the same rule as foremAIn's usage view.
+  Work: `edit` (Edit, Write), `read` (Read, Grep, Glob, web fetch and search, and the read-only shell commands
+  `cat`, `grep`, `rg`, `head`, `tail`, `ls`, `wc`, `sed -n` without `-i`, `find` without `-exec`/`-delete`), and
+  `build-test` (cargo, npm, pnpm, yarn, make, just, pytest, go, tsc, rustc, node, deno, bun, mvn, gradle).
+  Overhead: `git-pr` (git, gh), `ci-poll` (`gh pr checks`, `gh run`, `gh pr view`, `--watch`), `wait` (sleep, until,
+  while, wait, Monitor, TaskOutput, TaskStop), `messaging` (abus, `foremain bus`, SendMessage, Agent, Task),
+  `status` (a reply with no tool call, TodoWrite) and `tooling` (any other tool). Other, shown but never work:
+  `remote` (ssh, scp, rsync, curl, wget) and `shell-unclassified`. A shell command is classed by its first real
+  program: segments split on `&&` and `;`, skipping `cd`, `export` and `NAME=value`, then the wrappers `timeout <n>`,
+  `nohup`, `time`, `env`, `nice`, `sudo` and `exec`.
+- **Where the time went:** time per class, from measured step times. One line on request (`/lens time`) or with the
+  hourly work map; `/lens more <code>` shows the bars.
+- **Where the tokens went:** the same classes, measured in tokens from the session's own transcript. Each model call
+  goes to its first tool call. Each row shows its share of the weighted total and its context re-read (cache read),
+  new input (input plus cache write) and output. Weighted = input + 1.25 x cache write + 0.1 x cache read + 5 x
+  output. The headline reads work / overhead / other against a 90% work goal; subagents' own transcripts are one
+  extra row. The transcript is read forward from a cursor, never re-read. One line on request (`/lens tokens`, or
   `/lens tokens <session id or transcript path>` for another session) or with the hourly work map; `/lens more <code>`
   shows the table.
 
@@ -94,6 +101,11 @@ and MAXED with the reset time and the time left when a limit is at 100%. The dat
 writes `~/.claude/lens/accounts/<computer>.json`; copies of other computers' caches arrive there over ssh (the
 `machines` in `~/.claude/lens/config.json`). lens only starts the collector and reads the cache; past 30 minutes a
 cache shows as stale. Off: `CLAUDE_ACCOUNTS=off` or `"accounts": false` in the config.
+
+Under the ACCOUNTS heading (Overwatch tab, `/lens overview`, and `session-top`), one line per agent bus:
+`bus team: last from desk-2 1m`, the peer heard from most recently. Warn colour when the bus has been quiet past 15
+minutes or abus reports a warning, alert colour past an hour. It comes from `claude-accounts bus`, which reads a cache
+that `abus health --json` refreshes in the background at most every 2 minutes; without abus nothing is shown.
 
 ## Overwatch
 

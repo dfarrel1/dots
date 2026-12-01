@@ -55,6 +55,7 @@ const CALLS = [
   { tool: 'Bash', command: 'make build' },
   { tool: 'SendMessage', to: 'x', message: 'x' },
   { tool: 'TodoWrite', todos: [] },
+  { tool: 'Bash', command: 'gh pr checks 1' },
 ]
 
 test('the time card lists each kind of work once, on lines that fit 80 columns', async ($, on) => {
@@ -63,8 +64,9 @@ test('the time card lists each kind of work once, on lines that fit 80 columns',
   for (const c of CALLS) await $.tool.call(c as any)
   await $.command.run({ command: 'lens', args: 'time' } as any)
   const texts = await drawn($, placed.filter(p => p.startsWith('t')).pop()!)
-  const labels = texts.map(t => t.match(/^([A-Za-z&' ]+?)\s+█/)?.[1]).filter(Boolean)
-  expect(labels.length).toBe(13)
+  const labels = texts.map(t => t.match(/^([a-z-]+)\s+█/)?.[1]).filter(Boolean)
+  // shell-unclassified, remote, git-pr, read, tooling, wait, messaging, edit, build-test, status, ci-poll
+  expect(labels.length).toBe(11)
   expect(new Set(labels).size).toBe(labels.length)
   for (const t of texts) expect(cols(t)).toBeLessThanOrEqual(74)
 })
@@ -74,7 +76,7 @@ const msg = (id: string, usage: number[], content: any[], side = false) =>
   line({ type: 'assistant', isSidechain: side, message: { id, usage: { input_tokens: usage[0], cache_creation_input_tokens: usage[1], cache_read_input_tokens: usage[2], output_tokens: usage[3] }, content } })
 const use = (id: string, name: string, input: any) => ({ type: 'tool_use', id, name, input })
 
-test('the token card attributes each turn to its tool calls, and reads only new bytes', async ($, on) => {
+test('the token card attributes each model call to its first tool call, and reads only new bytes', async ($, on) => {
   const file = { text: '' }
   // m1 is written as two lines (thinking, then the Edit); its usage counts once, the latest.
   file.text += msg('m1', [10, 0, 0, 1], [{ type: 'thinking', thinking: 'x' }])
@@ -89,10 +91,9 @@ test('the token card attributes each turn to its tool calls, and reads only new 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.command.run({ command: 'lens', args: 'tokens' } as any)
   const first = await drawn($, placed.filter(p => p.startsWith('k')).pop()!)
-  // weighted: m1 = 10 + 125 + 100 + 100 = 335 (editing); m2 = 200 + 200 = 400, 200 to git & PRs, 200 to
-  // messaging & bus; m3 = 5 + 50 = 55 (thinking & replying). Own turns = 790: work 335 = 42%, overhead 400 = 51%.
-  expect(first.some(t => /doing the work 42%/.test(t))).toBe(true)
-  expect(first.some(t => /overhead 51%/.test(t))).toBe(true)
+  // weighted: m1 = 10 + 125 + 100 + 100 = 335 (edit); m2 = 200 + 200 = 400, all to its first tool call, git push
+  // (git-pr); m3 = 5 + 50 = 55 (status: no tool). Own turns = 790: work 335 = 42%, overhead 455 = 58%, other 0%.
+  expect(first.some(t => /^work 42% \/ overhead 58% \/ other 0%/.test(t))).toBe(true)
   // sidechain 500 + subagent file 100 = 600 against the session's own 790: 0.8x
   expect(first.some(t => /^subagent transcripts\s+█+·*\s+0\.8x/.test(t))).toBe(true)
   for (const t of first) expect(cols(t)).toBeLessThanOrEqual(74)
@@ -102,6 +103,6 @@ test('the token card attributes each turn to its tool calls, and reads only new 
   await $.command.run({ command: 'lens', args: 'tokens' } as any)
   expect(reads[reads.length - 1]).toBe(size)
   const second = await drawn($, placed.filter(p => p.startsWith('k')).pop()!)
-  // m4 = 5000 to reading code: work 5335 of 5790 = 92%.
-  expect(second.some(t => /doing the work 92%/.test(t))).toBe(true)
+  // m4 = 5000 to read: work 5335 of 5790 = 92%.
+  expect(second.some(t => /^work 92% /.test(t))).toBe(true)
 })

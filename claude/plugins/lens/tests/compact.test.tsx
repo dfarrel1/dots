@@ -8,7 +8,7 @@ const DAY = 24 * 3600_000
 const sleep = (ms: number) => new Promise(r => (globalThis as any).setTimeout(r, ms))
 
 // Engine stand-ins. The narrator's 4-second clock waits on a gate the test opens; other clocks stop at once.
-function engine(on: any, opts: { headline?: string; map?: any; savedMap?: any } = {}) {
+function engine(on: any, opts: { headline?: string; map?: any; savedMap?: any; bus?: any[] } = {}) {
   const placed: string[] = []
   let open: (() => void) | null = null
   let narrations = 0
@@ -30,7 +30,8 @@ function engine(on: any, opts: { headline?: string; map?: any; savedMap?: any } 
   on('tool.call', () => ({ result: { text: 'ok' } }))
   on('ui.place', (_: any, e: any) => { placed.push(String(e.id)); return { value: { isPlaced: true } } })
   on('ui.status', () => ({ value: undefined }))
-  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }))
+  on('process.run', (_: any, e: any) => ({ value: { exitCode: 0, stdout: e.argv?.[0] === 'claude-accounts' && e.argv?.[1] === 'bus' ? JSON.stringify(opts.bus ?? []) : '', stderr: '' } }))
+  on('ui.open', () => ({ value: undefined }))
   on('model.complete', (_: any, e: any) => {
     const sys = String(e.system)
     if (sys.startsWith('You narrate')) {
@@ -136,4 +137,47 @@ test('/lens list shows cards oldest first, one line each with its code', async (
   // the time card itself is one line too
   const t = await drawn($, placed.filter(p => p.startsWith('t')).pop()!, 80)
   expect(t[0]).toMatch(/^◔ \[[0-9a-z]{2}\] time .* · \/lens more/)
+})
+
+test('a shell command is classed by its first real program (the foremAIn rule)', async ($, on) => {
+  const { placed } = engine(on)
+  await start($)
+  const CASES: [string, string][] = [
+    ['cd /x && timeout 900 cargo test', 'build-test'], ['FOO=1 BAR=2 npm run build', 'build-test'], ['export X=1; sudo nice make', 'build-test'],
+    ['sed -n 1,20p f', 'read'], ['find . -name x', 'read'],
+    ['sed -i s/a/b/ f', 'shell-unclassified'], ['find . -name x -delete', 'shell-unclassified'], ['echo hi', 'shell-unclassified'],
+    ['gh pr checks 5 --watch', 'ci-poll'], ['gh run list', 'ci-poll'],
+    ['gh pr create', 'git-pr'], ['git -C /w push', 'git-pr'],
+    ['nohup ssh host uptime', 'remote'], ['curl -s x', 'remote'],
+    ['abus post x', 'messaging'], ['sleep 5', 'wait'],
+  ]
+  for (const [command] of CASES) await $.tool.call({ tool: 'Bash', command } as any)
+  await $.command.run({ command: 'lens', args: 'time' } as any)
+  const ui = await $.ui.mount({ plugin: 'lens', component: 'Placed', surface: 'terminal', props: { id: `${placed.filter(p => p.startsWith('t')).pop()}_full_0`, plugin: 'lens' }, viewport: { columns: 100, rows: 40 } } as any)
+  const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text))
+  await ui.unmount()
+  const got: Record<string, number> = {}
+  for (const t of texts) { const m = t.match(/^([a-z-]+)\s+█.* (\d+)×$/); if (m) got[m[1]!] = Number(m[2]) }
+  const want: Record<string, number> = {}
+  for (const [, k] of CASES) want[k] = (want[k] ?? 0) + 1
+  expect(got).toEqual(want)
+})
+
+test('the Overwatch tab shows one line per agent bus, coloured by how long it has been quiet', async ($, on) => {
+  const bus = [
+    { bus: 'one', peer: 'b', last: 0, quiet: 60, level: 'ok', line: 'bus one: last from b 1m' },
+    { bus: 'two', peer: 'b', last: 0, quiet: 1200, level: 'warn', line: 'bus two: last from b 20m' },
+    { bus: 'three', peer: 'b', last: 0, quiet: 7200, level: 'alert', line: 'bus three: last from b 2h' },
+  ]
+  engine(on, { bus })
+  await start($)
+  await $.command.run({ command: 'lens', args: 'overwatch' } as any)
+  await sleep(50)
+  const ui = await $.ui.mount({ plugin: 'lens', component: 'Pane', requestId: 'lens-asks', surface: 'terminal', props: {}, viewport: { columns: 80, rows: 30 } } as any)
+  const texts = await ui.findAll({ type: 'Text' })
+  const line = (re: RegExp) => texts.find((t: any) => re.test(String(t.text))) as any
+  expect(line(/bus one: last from b 1m/)).toBeTruthy()
+  expect(line(/bus two/).props.color).toBe('yellow')
+  expect(line(/bus three/).props.color).toBe('red')
+  await ui.unmount()
 })

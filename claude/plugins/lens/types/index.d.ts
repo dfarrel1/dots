@@ -7,10 +7,10 @@ export type Card =
   | { id: string; kind: 'note'; at: number; text: string }
   | { id: string; kind: 'art'; at: number; art: string; caption: string; deck?: 'mind' | 'fresh' | 'goat' | 'card'; title?: string; sub?: string; stats?: [string, number][]; text?: string[]; foot?: string[] }
   | { id: string; kind: 'time'; at: number; rows: { label: string; ms: number; n: number }[] }
-  | { id: string; kind: 'tokens'; at: number; source: string; rows: TokenRow[]; sub: TokenRow | null; work: number; overhead: number }
+  | { id: string; kind: 'tokens'; at: number; source: string; rows: TokenRow[]; sub: TokenRow | null; work: number; overhead: number; other?: number }
   | { id: string; kind: 'map'; at: number; map: WorkMap }
   | { id: string; kind: 'fleet'; at: number; sessions: SessionMap[]; inactive: boolean }
-  | { id: string; kind: 'overview'; at: number; sessions: (SessionMap & { host: string })[]; asks: number; summary: string }
+  | { id: string; kind: 'overview'; at: number; sessions: (SessionMap & { host: string })[]; asks: number; summary: string; bus?: BusLine[] }
   | { id: string; kind: 'decision'; at: number; cls: 'design' | 'accountability' | 'default'; title: string; why: string; options: DecisionOption[]; ifSilent: string; askId?: string; doc?: string }
   | { id: string; kind: 'diff'; at: number; path: string; diff: string; added: number; removed: number }
   | { id: string; kind: 'accounts'; at: number; machines: AcctMachine[] }
@@ -36,7 +36,7 @@ export type FileView = { path: string | null; view: 'key' | 'full'; offset: numb
 
 declare module 'claude-code' {
   interface PluginState {
-    lens: { cards: Shaped<Card[]>; mode: Mode; files: Shaped<FileRef[]>; fileView: Shaped<FileView>; keyParts: Shaped<Record<string, KeyRange[]>>; fileText: Shaped<Record<string, string>>; spent: Shaped<Spent>; asks: Shaped<Ask[]>; askView: Shaped<AskView>; pulse: Shaped<number[]>; prompts: Shaped<{ first: string; latest: string }>; accounts: Shaped<AcctView> }
+    lens: { cards: Shaped<Card[]>; mode: Mode; files: Shaped<FileRef[]>; fileView: Shaped<FileView>; keyParts: Shaped<Record<string, KeyRange[]>>; fileText: Shaped<Record<string, string>>; spent: Shaped<Spent>; asks: Shaped<Ask[]>; askView: Shaped<AskView>; pulse: Shaped<number[]>; prompts: Shaped<{ first: string; latest: string }>; accounts: Shaped<AcctView>; bus: Shaped<{ at: number; buses: BusLine[] }> }
   }
 }
 // One computer's Claude accounts, as `claude-accounts --json` prints them (cache written by its collector).
@@ -44,4 +44,6 @@ export type AcctLimit = { label: string; short: string; pct: number; resetAt: nu
 export type AcctUsage = { ok: boolean; limits?: AcctLimit[]; error?: string; stale?: boolean }
 export type Acct = { name: string; email: string; usage: AcctUsage; usageAt?: number | null }
 export type AcctMachine = { machine: string; host?: string; at: number; stale?: boolean; fetchError?: string; accounts: Acct[]; sessions?: { session: string; account: string }[] }
+// One agent bus, from `claude-accounts bus --json`: level warn = quiet past 15 min or a warning, alert = past 1 h.
+export type BusLine = { bus: string; peer: string | null; last: number | null; quiet: number | null; level: 'ok' | 'warn' | 'alert'; line: string }
 export type AcctView = { at: number; machines: AcctMachine[]; missing: boolean }
