@@ -35,7 +35,7 @@ function engine(on: any, file: { text: string } = { text: '' }, subs: Record<str
 const cols = (s: string) => [...s].reduce((a, ch) => a + (/\p{Extended_Pictographic}/u.test(ch) ? 2 : 1), 0)
 
 async function drawn($: any, id: string, surface = 'terminal'): Promise<string[]> {
-  const ui = await $.ui.mount({ plugin: 'lens', component: 'Placed', surface, props: { id, plugin: 'lens' } } as any)
+  const ui = await $.ui.mount({ plugin: 'lens', component: 'Placed', surface, props: { id: `${id}_full_0`, plugin: 'lens' } } as any)
   const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text))
   await ui.unmount()
   return texts
