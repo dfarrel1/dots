@@ -33,7 +33,7 @@ will receive. It never rewrites work that is already plain, and it never runs on
 `scripts/scan <file>` flags phrases from `references/words.tsv`, acronyms the file never spells out, and short
 codes (such as `a5` or `F-199`) to check that the reader knows what they name. It skips code blocks, inline
 code and lines that start with `Bad:`. It always exits 0. Each hit is a prompt to look, not a verdict: a term
-that is defined, or a word used in its plain meaning, stays. In foremAIn the same scan is `foremain prose scan <file>`.
+that is defined, or a word used in its plain meaning, stays.
 
 ## Domain catalogs
 
