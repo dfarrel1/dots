@@ -44,8 +44,13 @@ SELF = os.path.abspath(__file__)
 def _load_accounts_module():
     """claude-accounts sits beside this script; without it the accounts panel is simply absent."""
     try:
+        import importlib.util
         from importlib.machinery import SourceFileLoader
-        return SourceFileLoader("claude_accounts", os.path.join(os.path.dirname(SELF), "claude-accounts")).load_module()
+        loader = SourceFileLoader("claude_accounts", os.path.join(os.path.dirname(SELF), "claude-accounts"))
+        spec = importlib.util.spec_from_loader("claude_accounts", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
     except Exception:
         return None
 
