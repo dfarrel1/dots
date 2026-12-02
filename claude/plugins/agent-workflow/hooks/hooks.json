@@ -45,6 +45,11 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/scratch-sweep-hook.sh\" prompt",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/context-budget.sh\"",
+            "timeout": 5
           }
         ]
       }
