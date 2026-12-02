@@ -431,9 +431,9 @@ def ui(stdscr, hosts):
                     projs[project(x["cwd"])].append(x)
             def heat(item):
                 xs = item[1]
-                return (min(rank[x["state"]] for x in xs), -max(x.get("spoke", x["active"]) for x in xs))
+                return (min(rank.get(x["state"], 2) for x in xs), -max(x.get("spoke", x["active"]) for x in xs))
             for proj, xs in sorted(projs.items(), key=heat):
-                vis = sorted([x for x in xs if x in shown], key=lambda x: (rank[x["state"]], -x.get("spoke", x["active"])))
+                vis = sorted([x for x in xs if x in shown], key=lambda x: (rank.get(x["state"], 2), -x.get("spoke", x["active"])))
                 quiet = [x for x in xs if x not in shown]
                 order.append(("proj", (proj, xs, len(quiet))))
                 order += [("sess", x) for x in vis]
