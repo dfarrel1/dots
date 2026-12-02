@@ -243,10 +243,10 @@ def open_iterm(specs):
              "if (count of windows) is 0 then",
              f'set w to (create window with profile "claude-session" command {osa_str("/bin/bash -l " + specs[0][0])})',
              f"tell current session of w to set name to {osa_str(specs[0][1])}",
-             "set rest to 2", "else", "set w to current window", "set rest to 1", "end if", "delay 4"]
+             "set firstNew to 2", "else", "set w to current window", "set firstNew to 1", "end if", "delay 4"]
     for i, (script, name) in enumerate(specs, start=1):
         cmd = osa_str(f"/bin/bash -l {script}")
-        lines.append(f"if {i} >= rest then")
+        lines.append(f"if {i} >= firstNew then")
         lines.append(f'tell w to set t to (create tab with profile "claude-session" command {cmd})')
         lines.append(f"tell current session of t to set name to {osa_str(name)}")
         lines.append("delay 4")  # stagger: each resume reads a large transcript
