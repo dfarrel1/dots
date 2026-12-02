@@ -23,6 +23,7 @@ The plugin fires in every session in every repo. Its parts split in two:
 | agent-reference guard on commits and PR bodies (refuses; opt-in, see knobs) | session-bus delivery |
 | cold start (marker in `~/.claude/state/coldstart/`, never a file the repo carries) | handoff nudges (PreCompact, Stop, SessionEnd) |
 | session-title rule | tracker context and release reminder |
+| context budget: one advisory line per turn past 150k tokens of context (plan a handoff) and past 200k or 24 h (write a handoff now); never blocks | |
 | temp-space sweep: sessions idle 72 h with no live process at start, a warning when disk is low, own dir at end only if opted in (`scratch-sweep`) | stash refusal in the destructive-git guard |
 
 Every hook does nothing when the repo's own `.claude/settings.json` still wires
@@ -45,6 +46,7 @@ Knobs are `AGENT_*`; the older `GOAT_*` names are accepted as aliases.
 | `AGENT_COLDSTART=off`; `AGENT_COLDSTART_DIR` | no cold start; where markers live (`~/.claude/state/coldstart`) |
 | `AGENT_SCRATCH_SWEEP=off`; `AGENT_SCRATCH_STALE_HOURS`, `AGENT_SCRATCH_DISK_MIN_GB`, `AGENT_SCRATCH_SELF_MAX_GB` | no temp-space sweep; its limits (72 h idle, 5 GB free, 2 GB per session) |
 | `AGENT_SCRATCH_REMOVE_ON_END=on` | remove a session's own temp dir when it ends (off by default, so `--resume` finds its scratchpad) |
+| `AGENT_CONTEXT_BUDGET=off`; `AGENT_CONTEXT_BUDGET_WARN`, `AGENT_CONTEXT_BUDGET_HANDOFF`, `AGENT_CONTEXT_BUDGET_HOURS` | no context-budget line; its limits (150000, 200000, 24) |
 | `AGENT_CLOSEOUT_PROTOCOL=off` | `/closeout` skips itself |
 | `AGENT_BUS_INFO_CAP`, `AGENT_BUS_WARN_CAP`, `AGENT_BUS_CATCHUP_HOURS`, `AGENT_BUS_CATCHUP_TRUNC` | bus delivery limits (5, 8, 24, 300) |
 | `AGENT_GIT_HOOKS=off <git cmd>` | skip the dispatcher's own checks for one command |
