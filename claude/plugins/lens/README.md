@@ -69,8 +69,10 @@ Every line lens prints is cut to the terminal width with `…`, so a burst of ou
 - **Where the tokens went:** the same classes, measured in tokens from the session's own transcript. Each model call
   goes to its first tool call. Each row shows its share of the weighted total and its context re-read (cache read),
   new input (input plus cache write) and output. Weighted = input + 1.25 x cache write + 0.1 x cache read + 5 x
-  output. The headline reads work / overhead / other against a 90% work goal; subagents' own transcripts are one
-  extra row. The transcript is read forward from a cursor, never re-read. One line on request (`/lens tokens`, or
+  output. The headline reads context re-read / work / overhead / other as shares of the weighted total: context
+  re-read is the cache-read part of every call (the whole context read again), and the classes share the rest, so a
+  coordinator's git, bus and wait calls are not shown as the cost when the cost is re-read. The rows keep their whole
+  weighted shares; subagents' own transcripts are one extra row. The transcript is read forward from a cursor, never re-read. One line on request (`/lens tokens`, or
   `/lens tokens <session id or transcript path>` for another session) or with the hourly work map; `/lens more <code>`
   shows the table.
 

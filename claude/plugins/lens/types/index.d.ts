@@ -7,7 +7,7 @@ export type Card =
   | { id: string; kind: 'note'; at: number; text: string }
   | { id: string; kind: 'art'; at: number; art: string; caption: string; deck?: 'mind' | 'fresh' | 'goat' | 'card'; title?: string; sub?: string; stats?: [string, number][]; text?: string[]; foot?: string[] }
   | { id: string; kind: 'time'; at: number; rows: { label: string; ms: number; n: number }[] }
-  | { id: string; kind: 'tokens'; at: number; source: string; rows: TokenRow[]; sub: TokenRow | null; work: number; overhead: number; other?: number }
+  | { id: string; kind: 'tokens'; at: number; source: string; rows: TokenRow[]; sub: TokenRow | null; reread?: number; work: number; overhead: number; other?: number }
   | { id: string; kind: 'map'; at: number; map: WorkMap }
   | { id: string; kind: 'fleet'; at: number; sessions: SessionMap[]; inactive: boolean }
   | { id: string; kind: 'overview'; at: number; sessions: (SessionMap & { host: string })[]; asks: number; summary: string; bus?: BusLine[] }

@@ -34,8 +34,8 @@ function engine(on: any, file: { text: string } = { text: '' }, subs: Record<str
 // Columns a terminal gives a line: emoji and other wide glyphs take two.
 const cols = (s: string) => [...s].reduce((a, ch) => a + (/\p{Extended_Pictographic}/u.test(ch) ? 2 : 1), 0)
 
-async function drawn($: any, id: string, surface = 'terminal'): Promise<string[]> {
-  const ui = await $.ui.mount({ plugin: 'lens', component: 'Placed', surface, props: { id: `${id}_full_0`, plugin: 'lens' } } as any)
+async function drawn($: any, id: string, surface = 'terminal', full = true): Promise<string[]> {
+  const ui = await $.ui.mount({ plugin: 'lens', component: 'Placed', surface, props: { id: full ? `${id}_full_0` : id, plugin: 'lens' }, viewport: { columns: 200, rows: 40 } } as any)
   const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text))
   await ui.unmount()
   return texts
@@ -92,8 +92,15 @@ test('the token card attributes each model call to its first tool call, and read
   await $.command.run({ command: 'lens', args: 'tokens' } as any)
   const first = await drawn($, placed.filter(p => p.startsWith('k')).pop()!)
   // weighted: m1 = 10 + 125 + 100 + 100 = 335 (edit); m2 = 200 + 200 = 400, all to its first tool call, git push
-  // (git-pr); m3 = 5 + 50 = 55 (status: no tool). Own turns = 790: work 335 = 42%, overhead 455 = 58%, other 0%.
-  expect(first.some(t => /^work 42% \/ overhead 58% \/ other 0%/.test(t))).toBe(true)
+  // (git-pr); m3 = 5 + 50 = 55 (status: no tool). Own turns = 790. Context re-read (0.1 x cache read) is its own
+  // figure: 100 + 200 = 300 = 38%. The classes share the rest: work 335 - 100 = 235 = 30%, overhead
+  // 400 - 200 + 55 = 255 = 32%, other 0%.
+  expect(first.some(t => /^context re-read 38% \/ work 30% \/ overhead 32% \/ other 0%/.test(t))).toBe(true)
+  // the class table keeps one row per class with its whole weighted share: edit 335 of 790 = 42%
+  expect(first.some(t => /^edit\s+█+·*\s+42%/.test(t))).toBe(true)
+  // the one-line card leads with the same split
+  const compact = await drawn($, placed.filter(p => p.startsWith('k')).pop()!.replace(/_full_.*/, ''), 'terminal', false)
+  expect(compact.join('').includes('tokens: context re-read 38% · work 30% · overhead 32% · other 0%')).toBe(true)
   // sidechain 500 + subagent file 100 = 600 against the session's own 790: 0.8x
   expect(first.some(t => /^subagent transcripts\s+█+·*\s+0\.8x/.test(t))).toBe(true)
   for (const t of first) expect(cols(t)).toBeLessThanOrEqual(74)
@@ -103,6 +110,6 @@ test('the token card attributes each model call to its first tool call, and read
   await $.command.run({ command: 'lens', args: 'tokens' } as any)
   expect(reads[reads.length - 1]).toBe(size)
   const second = await drawn($, placed.filter(p => p.startsWith('k')).pop()!)
-  // m4 = 5000 to read: work 5335 of 5790 = 92%.
-  expect(second.some(t => /^work 92% /.test(t))).toBe(true)
+  // m4 = 5000 to read: re-read 300 of 5790 = 5%, work 5235 = 90%, overhead 255 = 4%.
+  expect(second.some(t => /^context re-read 5% \/ work 90% \/ overhead 4% /.test(t))).toBe(true)
 })

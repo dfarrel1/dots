@@ -1208,7 +1208,7 @@ function tokAdd(row: TokenRow, u: [number, number, number, number], f: number) {
   row.read += u[2] * f; row.fresh += (u[0] + u[1]) * f; row.out += u[3] * f; row.w += weighted(u) * f; row.n += 1
 }
 // What the card shows for one transcript: its own turns by kind of work, its subagents' transcripts as one row.
-async function tokenTally($: any, path: string): Promise<{ rows: TokenRow[]; sub: TokenRow | null; work: number; overhead: number; other: number; files: number }> {
+async function tokenTally($: any, path: string): Promise<{ rows: TokenRow[]; sub: TokenRow | null; reread: number; work: number; overhead: number; other: number; files: number }> {
   const main = await tokScanFile($, path)
   const by = new Map<string, TokenRow>()
   for (const r of main.recs.values()) {
@@ -1226,8 +1226,11 @@ async function tokenTally($: any, path: string): Promise<{ rows: TokenRow[]; sub
   }
   const rows = [...by.values()].sort((a, b) => b.w - a.w)
   const total = rows.reduce((a, r) => a + r.w, 0) || 1
-  const pct = (set: string[]) => Math.round((rows.filter(r => set.includes(r.label)).reduce((a, r) => a + r.w, 0) / total) * 100)
-  return { rows, sub: sub.n ? sub : null, work: pct(WORK), overhead: pct(OVERHEAD), other: pct(OTHER), files: files.length }
+  // Context re-read (0.1 x cache read, paid again on every call) is its own share of the headline; the classes
+  // share the rest, so a session that coordinates is not shown as mostly overhead when its cost is re-read.
+  const pct = (set: string[]) => Math.round((rows.filter(r => set.includes(r.label)).reduce((a, r) => a + r.w - 0.1 * r.read, 0) / total) * 100)
+  const reread = Math.round((rows.reduce((a, r) => a + 0.1 * r.read, 0) / total) * 100)
+  return { rows, sub: sub.n ? sub : null, reread, work: pct(WORK), overhead: pct(OVERHEAD), other: pct(OTHER), files: files.length }
 }
 async function sessionTranscript($: any, arg?: string): Promise<string> {
   if (arg && arg.endsWith('.jsonl')) return arg
@@ -1245,7 +1248,7 @@ async function tokenCard($: any, arg?: string): Promise<string> {
   const t = await tokenTally($, path)
   if (!t.rows.length && !t.sub) return 'No model turns in the transcript yet.'
   const source = arg ? `transcript ${(path.split('/').pop() ?? '').slice(0, 8)}…` : "this session's transcript"
-  await addCard($, { id: `k${uid()}`, kind: 'tokens', at: Date.now(), source: t.files ? `${source} + ${t.files} subagent file${t.files === 1 ? '' : 's'}` : source, rows: t.rows, sub: t.sub, work: t.work, overhead: t.overhead, other: t.other })
+  await addCard($, { id: `k${uid()}`, kind: 'tokens', at: Date.now(), source: t.files ? `${source} + ${t.files} subagent file${t.files === 1 ? '' : 's'}` : source, rows: t.rows, sub: t.sub, reread: t.reread, work: t.work, overhead: t.overhead, other: t.other })
   return ''
 }
 
@@ -1499,7 +1502,7 @@ export const register: Register = on => {
     }
     if (verb === 'tokens') {
       const why = await tokenCard($, rest[0])
-      return { text: why || 'Where the tokens went, above: work / overhead / other as shares of weighted tokens, against a 90% work goal.' }
+      return { text: why || 'Where the tokens went, above: context re-read / work / overhead / other as shares of weighted tokens.' }
     }
     if (verb === 'map') {
       if (rest[0] === 'all') { await fleetCard($, false); return { text: 'Map of active sessions shown above.' } }
@@ -1847,13 +1850,18 @@ function summaryOf(card: Card): { g: string; c: string; text: string } | null {
     case 'tokens': {
       const total = card.rows.reduce((a, r) => a + r.w, 0) || 1
       const all = [...card.rows, ...(card.sub ? [card.sub] : [])]
-      return { g: '◇', c: 'blue', text: `tokens: work ${card.work}% · overhead ${card.overhead}% · other ${card.other ?? 0}% · weighted ${tok(all.reduce((a, r) => a + r.w, 0))} · top ${card.rows.slice(0, 2).map(r => `${r.label} ${Math.round((r.w / total) * 100)}%`).join(', ')}` }
+      return { g: '◇', c: 'blue', text: `tokens: ${tokHead(card).join(' · ')} · weighted ${tok(all.reduce((a, r) => a + r.w, 0))} · top ${card.rows.slice(0, 2).map(r => `${r.label} ${Math.round((r.w / total) * 100)}%`).join(', ')}` }
     }
     default: return null
   }
 }
 // One line, cut to the terminal: "<glyph> [code] <fact> · /lens more <code>". The drill-down hint goes first
 // when the line is short of room; the fact is never wrapped.
+// The token headline: context re-read first when the card has it (cards made before it did not).
+function tokHead(card: Extract<Card, { kind: 'tokens' }>): string[] {
+  const h = [`work ${card.work}%`, `overhead ${card.overhead}%`, `other ${card.other ?? 0}%`]
+  return card.reread === undefined ? h : [`context re-read ${card.reread}%`, ...h]
+}
 function oneLiner(Text: any, card: Card, cols: number, text: string, g: string, c: string, extra?: string) {
   const code = codeOf(card.id)
   const head = `${g} [${code}] `
@@ -2100,7 +2108,9 @@ function drawCard($: any, card: Card, ui: any, o: { cols: number; full: boolean 
           <Text><Text bold>WHERE THE TOKENS WENT</Text>{card.id.startsWith('ex') ? <Text color="yellow">  NOTIONAL example</Text> : null}</Text>
           <Text dimColor>{hhmmss(card.at)} · {all.reduce((a, r) => a + r.n, 0)} tool calls and replies</Text>
           <Text dimColor>▤ data: {card.source}</Text>
-          <Text><Text bold color="green">work {card.work}%</Text><Text> / </Text><Text bold color="yellow">overhead {card.overhead}%</Text><Text> / </Text><Text bold color="blue">other {card.other ?? 0}%</Text><Text dimColor>  ·  goal 90% work</Text></Text>
+          <Text>{card.reread === undefined ? null : <Text bold color="magenta">context re-read {card.reread}%</Text>}{card.reread === undefined ? null : <Text> / </Text>}<Text bold color="green">work {card.work}%</Text><Text> / </Text><Text bold color="yellow">overhead {card.overhead}%</Text><Text> / </Text><Text bold color="blue">other {card.other ?? 0}%</Text></Text>
+          {card.reread === undefined ? null : <Text dimColor>{'context re-read = cache read, the whole context again on every call;'}</Text>}
+          {card.reread === undefined ? null : <Text dimColor>{'the classes share the rest. The rows below are whole shares.'}</Text>}
           <Text dimColor>{'work = edit, read, build-test; overhead = git-pr, ci-poll, wait,'}</Text>
           <Text dimColor>{'messaging, status, tooling; other = remote, shell-unclassified'}</Text>
           <Text dimColor>{'(never work). Each model call goes to its first tool call.'}</Text>
