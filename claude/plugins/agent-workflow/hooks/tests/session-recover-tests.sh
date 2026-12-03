@@ -12,7 +12,11 @@ cat > "$W/t.py" <<'PY'
 import importlib.machinery, io, json, os, sys, types
 root, home = sys.argv[1], os.environ["HOME"]
 def load(name):
-    return importlib.machinery.SourceFileLoader(name.replace("-", "_"), os.path.join(root, "bin", name)).load_module()
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), os.path.join(root, "bin", name))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
 sr = load("session-recover")
 fails = passes = 0
 def expect(what, ok):
@@ -89,6 +93,74 @@ expect("L5: default prefers session-top on the remote PATH", "command -v session
 set_cfg({"remote_cmd": "my-top --json"}); expect("L5: remote_cmd string", st.remote_cmd("h") == "my-top --json")
 set_cfg({"remote_cmd": {"h": "x --json"}}); expect("L5: remote_cmd per host", st.remote_cmd("h") == "x --json" and "command -v" in st.remote_cmd("other"))
 os.environ["SESSION_TOP_REMOTE_CMD"] = "env-cmd"; expect("L5: env override", st.remote_cmd("h") == "env-cmd")
+# L6: context cap. The hook leaves a marker; the keeper starts a fresh session from the handoff in a
+# tab with the same name, and closes the old session's tab only once that session is idle.
+import time as _t
+set_cfg({})
+opened, closed = [], []
+sr.open_tab = lambda script, name: opened.append((open(script).read(), name)) or True
+close_ok = [True]
+sr.close_tab = lambda pid: closed.append(pid) or close_ok[0]
+live = {}
+sr.live_sessions = lambda: live
+capdir = os.path.join(sr.STATE, "context-cap"); os.makedirs(capdir, exist_ok=True)
+def marker(sid, age=0):
+    h = os.path.join(home, ".claude", "handoffs", f"{sid}-2026-12-03.md")
+    json.dump({"session": sid, "handoff": h, "cwd": home, "tokens": 240000, "at": _t.time() - age}, open(os.path.join(capdir, sid + ".json"), "w"))
+    return h
+def old(path, secs=600):
+    os.utime(path, (_t.time() - secs, _t.time() - secs))
+def state(sid):
+    return json.load(open(os.path.join(capdir, sid + ".json"))).get("state")
+C = "c" * 8 + "-0000-0000-0000-" + "0" * 12
+transcript(C, "plan"); old(os.path.join(home, ".claude", "projects", "-p", C + ".jsonl"))
+sr.remember_name(C, "GOAT coordinator")
+H = marker(C)
+live[C] = {"sessionId": C, "pid": 4242, "status": "idle"}
+sr.context_restarts(); expect("L6: no handoff yet: nothing opened", opened == [] and closed == [])
+os.makedirs(os.path.dirname(H), exist_ok=True); open(H, "w").write("handoff\n"); old(H)
+live[C]["status"] = "busy"
+sr.context_restarts(); expect("L6: old session busy: nothing opened", opened == [])
+live[C]["status"] = "idle"
+sr.context_restarts()
+expect("L6: idle with a handoff: one fresh session opened", len(opened) == 1)
+script, name = opened[0] if opened else ("", "")
+expect("L6: same tab name", name == "GOAT coordinator")
+expect("L6: fresh session (not --resume) told to read the handoff", "--resume" not in script and H in script and "claude" in script)
+expect("L6: started in the old session's folder", f"cd {home}" in script)
+expect("L6: recorded permission mode kept", "--permission-mode plan" in script)
+expect("L6: old tab closed once idle", closed == [4242] and state(C) == "closed")
+sr.context_restarts(); expect("L6: done once", len(opened) == 1 and closed == [4242])
+# the old session turns busy again before it can be closed: the new one is not opened twice, the close waits
+D = "d" * 8 + "-0000-0000-0000-" + "0" * 12
+transcript(D); old(os.path.join(home, ".claude", "projects", "-p", D + ".jsonl"))
+HD = marker(D); open(HD, "w").write("h\n"); old(HD)
+live[D] = {"sessionId": D, "pid": 5151, "status": "idle"}
+close_ok[0] = False; opened.clear(); closed.clear()
+sr.context_restarts(); expect("L6: close refused: state stays opened", len(opened) == 1 and state(D) == "opened")
+live[D]["status"] = "busy"; close_ok[0] = True; closed.clear()
+sr.context_restarts(); expect("L6: busy old session is not closed", closed == [] and len(opened) == 1)
+live[D]["status"] = "idle"
+sr.context_restarts(); expect("L6: closed when idle, never reopened", closed == [5151] and len(opened) == 1 and state(D) == "closed")
+# a transcript still being written is not idle, whatever the registry says
+E = "e" * 8 + "-0000-0000-0000-" + "0" * 12
+transcript(E); HE = marker(E); open(HE, "w").write("h\n"); old(HE)
+live[E] = {"sessionId": E, "pid": 6161, "status": "idle"}
+opened.clear(); sr.context_restarts(); expect("L6: transcript written in the last minute: wait", opened == [])
+# the old session already gone: open the fresh one, nothing to close
+F = "f" * 8 + "-0000-0000-0000-" + "0" * 12
+transcript(F); HF = marker(F); open(HF, "w").write("h\n"); old(HF)
+live.pop(E); opened.clear(); closed.clear()
+sr.context_restarts()
+expect("L6: dead old session: fresh one opened, nothing closed", any(HF in o[0] for o in opened) and closed == [] and state(F) == "closed")
+# a marker over a day old is left alone
+G = "a1" * 4 + "-0000-0000-0000-" + "0" * 12
+transcript(G); HG = marker(G, age=2 * 86400); open(HG, "w").write("h\n"); old(HG)
+opened.clear(); sr.context_restarts(); expect("L6: stale marker ignored", not any(HG in o[0] for o in opened))
+# the keeper runs it on every tick
+ran = []
+sr.context_restarts = lambda: ran.append(1)
+sr.keeper_tick(types.SimpleNamespace(no_overwatch=True)); expect("L6: keeper tick runs the restarts", ran == [1])
 print(f"{passes} passed, {fails} failed")
 sys.exit(1 if fails else 0)
 PY

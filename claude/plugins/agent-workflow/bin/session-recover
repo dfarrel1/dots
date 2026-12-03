@@ -34,6 +34,11 @@
       the config key. `open` opens it once without enabling it. It runs in ~/.claude/overwatch
       (override: SESSION_RECOVER_OVERWATCH_DIR or "overwatch_dir" in the config).
 
+  Context cap: hooks/context-cap.sh tells a session past 200k tokens of context (AGENT_CONTEXT_CAP, or
+      "context_cap" in the config; off disables) to write ~/.claude/handoffs/<session>-<date>.md. The keeper
+      then starts a fresh session from that handoff in a tab with the same name, and closes the old
+      session's tab once it is idle.
+
   session-recover keep-names [--once] [--every 5] [--no-overwatch]
       Keep iTerm2 tab names: its built-in Claude trigger retitles tabs "Chat". `open` records
       each tab's name and starts this loop in the background. It reopens Overwatch only when enabled.
@@ -383,7 +388,11 @@ def cmd_keep_names(a):
 
 
 def keeper_tick(a):
-    """One keeper pass: tab names, Overwatch (only when enabled), and the 5-minute publish."""
+    """One keeper pass: tab names, context-cap restarts, Overwatch (only when enabled), and the 5-minute publish."""
+    try:
+        context_restarts()
+    except (Exception, SystemExit):
+        pass
     try:
         keep_names_once()
         if not a.no_overwatch and overwatch_enabled():
@@ -399,6 +408,112 @@ def cmd_name(a):
     remember_name(a.session, a.name)
     print(f"{a.session[:8]} -> {a.name}; {keep_names_once()} tab(s) renamed")
     start_keeper()
+
+
+# ── context cap: restart a long session from its handoff ──
+# hooks/context-cap.sh tells a session past the cap (default 200k tokens) to write its handoff to
+# ~/.claude/handoffs/<session>-<date>.md and leaves ~/.claude/session-recover/context-cap/<session>.json.
+# Each keeper pass moves a marker on: told -> opened (a fresh session started from the handoff, in a
+# tab with the old tab's name) -> closed (the old session's tab closed, only once it is idle).
+CAP_DIR = os.path.join(STATE, "context-cap")
+IDLE_SECS = 60           # a transcript written in the last minute is not idle
+HANDOFF_SETTLE_SECS = 30  # a handoff written in the last 30 seconds may still be growing
+CAP_MAX_AGE = 86400      # markers older than a day are left alone
+HANDOFF_PROMPT = ("Your predecessor, session {sid}, reached {k}k tokens of context and wrote a handoff for you. "
+                  "Read {path} first, then continue the work it describes.")
+
+
+def session_transcript(sid):
+    paths = glob.glob(os.path.join(PROJECTS, "*", sid + ".jsonl"))
+    return paths[0] if paths else None
+
+
+def session_idle(sid, live):
+    """Not running, or running with the registry not saying busy and no transcript write in IDLE_SECS."""
+    d = live.get(sid)
+    if not d:
+        return True
+    if d.get("status") not in (None, "", "idle"):
+        return False
+    p = session_transcript(sid)
+    return not (p and time.time() - os.path.getmtime(p) < IDLE_SECS)
+
+
+def fresh_launcher(m, slug, perm):
+    """A script that starts a new session (not a resume) in the old one's folder, told to read the handoff."""
+    os.makedirs(STATE, exist_ok=True)
+    sid = m["session"]
+    prompt = HANDOFF_PROMPT.format(sid=sid, k=round(int(m.get("tokens") or 0) / 1000), path=m["handoff"])
+    path = os.path.join(STATE, f"fresh-{sid}.sh")
+    cwd = m.get("cwd") or HOME
+    with open(path, "w") as f:
+        f.write("#!/bin/bash -l\n"
+                "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
+                f"cd {shlex.quote(cwd)} || exit 1\n"
+                f"claude --name {shlex.quote(slug)}{perm} {shlex.quote(prompt)}\n"
+                "exec bash -l\n")
+    os.chmod(path, 0o755)
+    return path
+
+
+def open_tab(script, name):
+    """Open one named iTerm2 tab running script. False when it could not."""
+    try:
+        open_iterm([(script, name)])
+        return True
+    except (Exception, SystemExit):
+        return False
+
+
+def close_tab(pid):
+    """Close the iTerm2 tab whose terminal runs pid. True when closed or the process is gone."""
+    if not pid_alive(pid):
+        return True
+    tty = subprocess.run(["ps", "-o", "tty=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    if not tty or tty in ("?", "??"):
+        return False
+    r = subprocess.run(["osascript", "-e",
+                        'tell application "iTerm2"\nrepeat with w in windows\nrepeat with t in tabs of w\n'
+                        'repeat with s in sessions of t\n'
+                        f'if tty of s is "/dev/{tty}" then\nclose s\nreturn "closed"\nend if\n'
+                        'end repeat\nend repeat\nend repeat\nreturn ""\nend tell'], capture_output=True, text=True)
+    return r.stdout.strip() == "closed"
+
+
+def context_restarts():
+    """One pass over the context-cap markers (see above)."""
+    files = glob.glob(os.path.join(CAP_DIR, "*.json"))
+    if not files:
+        return
+    live, names, now = live_sessions(), load_names(), time.time()
+    for f in files:
+        try:
+            m = json.load(open(f))
+        except Exception:
+            continue
+        sid, handoff, st = m.get("session") or "", m.get("handoff") or "", m.get("state")
+        if not sid or st == "closed" or now - float(m.get("at") or 0) > CAP_MAX_AGE:
+            continue
+        if st is None:
+            if not os.path.isfile(handoff) or now - os.path.getmtime(handoff) < HANDOFF_SETTLE_SECS:
+                continue
+            if not session_idle(sid, live):
+                continue
+            name = names.get(sid) or (live.get(sid) or {}).get("name") or sid[:8]
+            slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-")[:40] or sid[:8]
+            p = session_transcript(sid)
+            perm = permission_flag(summarize(p).get("permission_mode") if p else None,
+                                   config().get("skip_permissions") is True)
+            if not open_tab(fresh_launcher(m, slug, perm), name):
+                continue
+            remember_name(slug, name)
+            m["state"], m["opened_at"], m["slug"] = "opened", now, slug
+            json.dump(m, open(f, "w"))
+        if sid in live and not session_idle(sid, live):
+            continue
+        if sid not in live or close_tab(live[sid].get("pid")):
+            m["state"], m["closed_at"] = "closed", time.time()
+            json.dump(m, open(f, "w"))
 
 
 # ── overwatch: one session that watches every other session's asks and maps ──

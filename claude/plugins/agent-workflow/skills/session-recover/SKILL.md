@@ -93,6 +93,24 @@ mod. It is off until turned on:
 (override with `SESSION_RECOVER_OVERWATCH_DIR` or `"overwatch_dir"`), with Claude's default permissions
 unless `"skip_permissions": true`.
 
+## Context cap
+
+Every call re-reads the whole context, so a long session costs more per call the longer it runs. The
+agent-workflow hook `hooks/context-cap.sh` (UserPromptSubmit and Stop) reads the session's context from its
+transcript (input + cache read + cache write of the newest assistant message). Past the cap it tells the session
+once: `context is <N>k: write your handoff to ~/.claude/handoffs/<session>-<date>.md now; the keeper restarts you
+from it`, and records `~/.claude/session-recover/context-cap/<session>.json`.
+
+On each pass the Mac keeper, for each marker under a day old:
+
+| State | Keeper waits for | Then |
+|---|---|---|
+| told | the handoff file, unchanged for 30 seconds, and the old session idle (registry not busy, transcript unchanged for a minute) | starts a fresh session (not a resume) in the old session's folder and permission mode, in a tab with the old tab's name, told to read the handoff; state `opened` |
+| opened | the old session idle | closes the old session's tab; state `closed` |
+
+Threshold: `AGENT_CONTEXT_CAP` (`150k`, `300000`; `off` disables), else `"context_cap"` in
+`~/.claude/lens/config.json`, else 200k.
+
 ## Rules the tool already enforces
 
 - **Clean environment.** Every tab unsets `CLAUDE*`, `VSCODE*` and `TERM_PROGRAM*` first.
