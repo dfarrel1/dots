@@ -1,0 +1,36 @@
+# file	kind	diff_lines	expect (rule id, or - for a good sample with no FAIL)	origin
+real_commit_file_dump.commit.md	commit	-	file-dump	from our commits
+real_commit_generated_footer.commit.md	commit	-	generated-footer	from our commits
+real_commit_vague_more_updates.commit.md	commit	-	vague-improvements	from our commits
+real_commit_vague_revamp.commit.md	commit	-	vague-improvements	from our commits
+real_commit_vague_again.commit.md	commit	-	vague-improvements	from our commits
+real_pr_insider_findings.pr.md	pr	-	insider-reference	from our PRs
+real_pr_insider_review_codes.pr.md	pr	-	insider-reference	from our PRs
+real_bus_insider_rebase.status.md	status	-	insider-reference	from the bus
+real_bus_insider_lead.status.md	status	-	insider-reference	from the bus
+real_bus_status_no_word.status.md	status	-	status-no-word	from the bus
+real_pr_test_theater_validated.pr.md	pr	-	test-plan-theater	from our PRs
+real_pr_test_theater_validated2.pr.md	pr	-	test-plan-theater	from our PRs
+real_pr_no_orientation_signoff.pr.md	pr	-	no-orientation	from our PRs
+real_pr_no_orientation_counts.pr.md	pr	-	no-orientation	from our PRs
+real_release_commits.release.md	release	-	commits-not-effects	from our commits
+real_pr_good_path_fix.pr.md	pr	42	-	from our PRs
+real_pr_good_temp_sweep.pr.md	pr	267	-	from our PRs
+real_pr_good_sync_check.pr.md	pr	52	-	from our PRs
+real_pr_good_wrapper.pr.md	pr	2	-	from our PRs
+real_commit_good_jdk.commit.md	commit	-	-	from our commits
+real_bus_good_green.status.md	status	-	-	from the bus
+synth_pr_empty_template.pr.md	pr	-	this-pr-boilerplate	synthetic
+synth_pr_line_restatement.pr.md	pr	-	line-restatement	synthetic
+synth_pr_buried_breaking.pr.md	pr	-	buried-breaking	synthetic
+synth_changelog_vague.changelog.md	changelog	-	vague-improvements	synthetic
+synth_changelog_vague.changelog.md	changelog	-	changelog-no-version	synthetic
+synth_pr_inflated.pr.md	pr	-	inflated-verbs	synthetic
+synth_changelog_good.changelog.md	changelog	-	-	synthetic
+demo_before_pr.md	pr	3	emoji-headers	synthetic
+demo_before_pr.md	pr	3	file-dump	synthetic
+demo_before_pr.md	pr	3	test-plan-theater	synthetic
+demo_before_pr.md	pr	3	no-orientation	synthetic
+demo_before_pr.md	pr	3	length-mismatch	synthetic
+demo_before_pr.md	pr	3	generated-footer	synthetic
+demo_after_pr.md	pr	3	-	synthetic

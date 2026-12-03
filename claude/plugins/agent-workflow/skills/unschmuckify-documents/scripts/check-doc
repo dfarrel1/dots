@@ -1,0 +1,539 @@
+#!/usr/bin/env python3
+"""Check a Markdown or HTML document for the formatting habits in references/documents.md.
+
+Usage:
+  check-doc FILE [FILE ...]   Markdown; .html and .htm files are read as HTML
+  check-doc -                 read standard input (HTML if it starts with <!doctype or <html)
+  check-doc --strict FILE     treat warnings as failures too
+  check-doc --all FILE        print every WARN (default: the first 10 per file)
+  check-doc --list            print every rule: id, severity, threshold, fix hint
+
+Each hit prints  path:line: SEVERITY rule-id "matched text" -> fix hint
+then one line per file:  check-doc: PASS|FAIL path: N fail, M warn
+
+Exit status: 0 when nothing FAILs (with --strict: nothing at all), 1 when something does, 2 on a usage error.
+UNSCHMUCKIFY=off skips the check: one line, exit 0, no file read.
+
+Not checked: fenced code, `inline code`, the text of lines starting "Bad:" or "Before:", YAML front matter.
+A line carrying  unschmuck-ok: <rule-id>  is exempt from that rule. Rules that judge the whole document
+(bullet share, bold density, counts) are exempt when the marker naming them appears anywhere in the file.
+Standard library only; no network.
+"""
+import html.parser
+import os
+import re
+import sys
+
+NAME = "check-doc"
+FAIL, WARN = "FAIL", "WARN"
+MAX_WARN = 10
+
+# id: (severity, threshold, fix hint). Every id has a "### <id>" entry in references/documents.md.
+RULES = {
+    "bullet-fragmentation": ("FAIL/WARN", "over 60% of text lines are bullets of 8 words or fewer: FAIL; "
+                             "over 40%: WARN (documents of 8 or more text lines)",
+                             "write the reasoning as sentences; keep bullets for steps, files and checklists"),
+    "bold-everywhere": ("FAIL/WARN", "bold spans per 100 words over 2: WARN; over 4: FAIL (50 words or more)",
+                        "keep bold for UI labels and run-in headings; let the sentence carry the weight"),
+    "inline-header-list": ("WARN", "6 or more bullets in a row that start with a bold label",
+                           "write a paragraph, or a table if each item has the same attributes"),
+    "heading-per-sentence": ("FAIL", "3 or more headings over sections of 1 or 2 sentences, and at least a third "
+                             "of all sections", "merge the short sections into paragraphs under one heading"),
+    "table-should-be-prose": ("WARN", "a 2-column table, 3 or more rows, short labels, sentence-long cells",
+                              "write the rows as a paragraph or a list; tables are for 3 or more attributes"),
+    "nested-bullets": ("WARN", "a list item 4 levels deep (more than two levels under the top)",
+                       "flatten it: use headings or separate lists"),
+    "emoji-headings": ("FAIL", "any emoji in a heading", "delete the emoji; the heading text names the section"),
+    "header-soup": ("WARN", "more than one H1, or a heading that skips a level",
+                    "one H1 for the title; step down one level at a time"),
+    "restating-section": ("WARN", "a section named Overview, Introduction, Summary, Conclusion, Key takeaways, "
+                          "TL;DR, Final thoughts", "delete it, or rename it after its subject and state new facts"),
+    "summary-sandwich": ("FAIL", "two or more restating sections in one document",
+                         "keep one: the answer at the top"),
+    "rule-separators": ("WARN", "more than 3 horizontal rules", "delete the rules; headings separate sections"),
+    "callout-overuse": ("WARN", "more than 3 callouts (> **Note**, > [!WARNING], **Important:**)",
+                        "fold the notes into the sentences they qualify; keep one or two callouts"),
+    "structure-first": ("WARN", "the first paragraph announces the document's structure",
+                        "open with the answer or the decision; the headings show the structure"),
+}
+
+EMOJI = re.compile("[\U0001F000-\U0001FAFF☀-➿⬀-⯿⌀-⏿️←-⇿]")
+BOLD = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*|__(?=\S)(.+?)(?<=\S)__")
+LABEL = re.compile(r"^(?:\*\*[^*]{1,60}\*\*\s*[:.\-–—]|\*\*[^*]{1,60}[:.]\*\*)")
+WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9'/-]*")
+RESTATE = re.compile(r"^(?:overview|introduction|intro|summary|executive summary|in summary|conclusions?|"
+                     r"key takeaways?|takeaways?|tl;?\s?dr|final thoughts|wrap[- ]up|recap)(?![\w-])", re.I)
+CALLOUT_Q = re.compile(r"^>\s*(?:\*\*|__)?\s*(?:\[!)?(?:note|tip|important|warning|caution|info)\b", re.I)
+CALLOUT_P = re.compile(r"^(?:\*\*|__)(?:note|tip|important|warning|caution)\b", re.I)
+STRUCT = re.compile(r"^(?:this (?:document|doc|proposal|design|rfc|adr|page|report|guide|post)\s+(?:will\s+)?"
+                    r"(?:describe|outline|cover|present|explain|walk|propose|discuss|explore)s?|"
+                    r"in this (?:document|doc|proposal|design|page|report|guide|post)|"
+                    r"the (?:following|sections? below)|below,? (?:we|you)|"
+                    r"we (?:will\s+)?(?:first|begin by|start by)|"
+                    r"(?:this|the) (?:document|doc|report) is (?:organi[sz]ed|structured|divided))", re.I)
+SENT = re.compile(r"[.!?](?:[\"')\]]*)(?:\s+(?=[A-Z0-9\"'(\[`])|\s*$)")
+
+
+class Line:
+    __slots__ = ("n", "kind", "level", "text", "raw", "example", "lang")
+
+    def __init__(self, n, kind, text, raw, level=0, example=False, lang=""):
+        self.n, self.kind, self.text, self.raw = n, kind, text, raw
+        self.level, self.example, self.lang = level, example, lang
+
+    def __repr__(self):
+        return f"Line({self.n}, {self.kind}, {self.level}, {self.text[:30]!r})"
+
+
+def words(text):
+    return len(WORD.findall(text))
+
+
+def clean(raw):
+    t = re.sub(r"`[^`]*`", "CODE", raw)
+    return re.sub(r"<!--(?!\s*unschmuck-ok).*?-->", " ", t)
+
+
+def parse(numbered):
+    """[(line_no, raw)] Markdown -> [Line]. Kinds: heading, bullet, table, tablesep, hr, quote, code, para."""
+    out, fence, stack, prev_blank, code = [], None, [], True, None
+    for n, raw in numbered:
+        s = raw.strip()
+        if s[:3] in ("```", "~~~"):
+            if fence is None:
+                fence = s[:3]
+                code = Line(n, "code", "", raw, lang=s[3:].strip().lower())
+                out.append(code)
+            elif s[:3] == fence:
+                fence = None
+            prev_blank = False
+            continue
+        if fence:
+            code.text += raw + "\n"
+            continue
+        if not s:
+            prev_blank = True
+            continue
+        indent = len(raw) - len(raw.lstrip(" \t").replace("\t", "    "))
+        m = re.match(r"^(#{1,6})\s+(.*?)\s*#*\s*$", s)
+        if m and indent < 4:
+            out.append(Line(n, "heading", clean(m.group(2)), raw, level=len(m.group(1))))
+            stack = []
+        elif re.match(r"^([-*_])(?:\s*\1){2,}$", s):
+            out.append(Line(n, "hr", "", raw))
+            stack = []
+        elif s.startswith("|"):
+            sep = bool(re.match(r"^\|?(?:\s*:?-{2,}:?\s*\|)+\s*(?::?-{2,}:?\s*)?\|?$", s))
+            out.append(Line(n, "tablesep" if sep else "table", clean(s), raw))
+        elif s.startswith(">"):
+            out.append(Line(n, "quote", clean(s), raw))
+        else:
+            b = re.match(r"^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$", raw.replace("\t", "    "))
+            if b:
+                ind = len(b.group(1))
+                while stack and ind < stack[-1]:
+                    stack.pop()
+                if not stack or ind >= stack[-1] + 2:
+                    stack.append(ind)
+                body = b.group(2)
+                ex = bool(re.match(r"^(?:\*\*|_)?(?:Bad|Before)\b\s*:", body))
+                text = "Bad: EXAMPLE" if ex else clean(body)
+                out.append(Line(n, "bullet", text, raw, level=len(stack), example=ex))
+            elif out and out[-1].kind == "bullet" and (not prev_blank or indent >= 2):
+                if not out[-1].example:
+                    out[-1].text += " " + clean(s)
+                out[-1].raw += "\n" + raw
+            else:
+                if indent == 0:
+                    stack = []
+                ex = bool(re.match(r"^(?:\*\*|_)?(?:Bad|Before)\b\s*:", s))
+                out.append(Line(n, "para", "Bad: EXAMPLE" if ex else clean(s), raw, example=ex))
+        prev_blank = False
+    return out
+
+
+class _HTMLToMarkdown(html.parser.HTMLParser):
+    SKIP = {"script", "style", "template", "q", "del", "s", "kbd", "samp"}
+    BLOCK = {"p", "div", "section", "article", "header", "footer", "main", "nav", "aside", "figure",
+             "figcaption", "dd", "dt", "caption", "summary", "details", "body", "title", "br"}
+    VOID = {"br", "hr", "img", "input", "meta", "link", "wbr", "source", "col", "area", "base"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.lines, self.stack, self.buf, self.line = [], [], [], None
+        self.prefix, self.lists, self.quote, self.cells, self.cell = "", 0, 0, None, None
+
+    def _skip(self):
+        return any(s for _, s in self.stack)
+
+    def _flush(self):
+        text = re.sub(r"\s+", " ", "".join(self.buf)).strip()
+        if text:
+            q = "> " * self.quote
+            self.lines.append((self.line or self.getpos()[0], q + self.prefix + text))
+        self.buf, self.line, self.prefix = [], None, ""
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        cls = a.get("class") or ""
+        if self._skip():
+            if tag not in self.VOID:
+                self.stack.append((tag, True))
+            return
+        if tag == "pre":
+            self._flush()
+            self.lines.append((self.getpos()[0], "```"))
+            self.stack.append((tag, True))
+            return
+        if tag == "code":
+            self.buf.append(" CODE ")
+            self.stack.append((tag, True))
+            return
+        if tag in ("img", "svg"):
+            self.buf.append(" ![image](x) ")
+        if tag == "hr":
+            self._flush()
+            self.lines.append((self.getpos()[0], "---"))
+            return
+        if tag in self.VOID:
+            if tag == "br":
+                self._flush()
+            return
+        skip = tag in self.SKIP or bool(re.search(r"\b(?:bad|example)\b", cls))
+        self.stack.append((tag, skip))
+        if skip:
+            return
+        if re.fullmatch(r"h[1-6]", tag):
+            self._flush()
+            self.prefix = "#" * int(tag[1]) + " "
+        elif tag in ("ul", "ol"):
+            self._flush()
+            self.lists += 1
+        elif tag == "li":
+            self._flush()
+            self.prefix = "  " * (self.lists - 1) + "- "
+        elif tag == "blockquote":
+            self._flush()
+            self.quote += 1
+        elif tag == "tr":
+            self._flush()
+            self.cells = []
+            self.line = self.getpos()[0]
+        elif tag in ("td", "th") and self.cells is not None:
+            self.cell = []
+        elif tag in ("strong", "b"):
+            self.buf.append("**")
+        elif tag in self.BLOCK:
+            self._flush()
+            if re.search(r"\b(?:note|warning|caution|callout|admonition|important|tip)\b", cls):
+                self.buf.append("**Note** ")
+        if tag in ("svg",):
+            self.stack[-1] = (tag, True)
+
+    def handle_endtag(self, tag):
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i][0] == tag:
+                was_skip = any(s for _, s in self.stack[:i])
+                del self.stack[i:]
+                break
+        else:
+            return
+        if was_skip:
+            return
+        if tag == "pre":
+            self.lines.append((self.getpos()[0], "```"))
+        elif tag in ("strong", "b"):
+            self.buf.append("**")
+        elif tag in ("ul", "ol"):
+            self._flush()
+            self.lists = max(0, self.lists - 1)
+        elif tag == "blockquote":
+            self._flush()
+            self.quote = max(0, self.quote - 1)
+        elif tag in ("td", "th") and self.cell is not None:
+            self.cells.append(re.sub(r"\s+", " ", "".join(self.cell)).strip())
+            self.cell = None
+        elif tag == "tr" and self.cells is not None:
+            self.lines.append((self.line, "| " + " | ".join(self.cells) + " |"))
+            self.cells, self.line = None, None
+        elif re.fullmatch(r"h[1-6]", tag) or tag in ("li", "p") or tag in self.BLOCK:
+            self._flush()
+
+    def handle_comment(self, data):
+        if "unschmuck-ok" in data:
+            self.buf.append(" <!-- " + data.strip() + " --> ")
+
+    def handle_data(self, data):
+        if self._skip():
+            return
+        if self.cell is not None:
+            self.cell.append(data)
+            return
+        if self.line is None and data.strip():
+            self.line = self.getpos()[0]
+        self.buf.append(data)
+
+
+def load(path, text=None):
+    """Read a file (or given text) -> (lines, is_html)."""
+    if text is None:
+        text = sys.stdin.read() if path == "-" else open(path, encoding="utf-8", errors="replace").read()
+    is_html = path.lower().endswith((".html", ".htm")) or (
+        path == "-" and text.lstrip()[:15].lower().startswith(("<!doctype", "<html")))
+    if is_html:
+        p = _HTMLToMarkdown()
+        p.feed(text)
+        p.close()
+        p._flush()
+        numbered = p.lines
+    else:
+        raw = text.splitlines()
+        skip = 0
+        if raw and raw[0].strip() == "---":
+            skip = next((i + 1 for i in range(1, len(raw)) if raw[i].strip() == "---"), 0)
+        numbered = [(i, r) for i, r in enumerate(raw, 1) if i > skip]
+    return parse(numbered), is_html
+
+
+# ---------------------------------------------------------------- helpers shared with check-design
+
+def markers(lines):
+    """Rule ids named by an unschmuck-ok marker anywhere in the document."""
+    ids = set()
+    for ln in lines:
+        for m in re.finditer(r"unschmuck-ok:\s*([\w ,-]+)", ln.raw):
+            ids.update(x for x in re.split(r"[\s,]+", m.group(1)) if x)
+    return ids
+
+
+def line_exempt(line, rid):
+    m = re.search(r"unschmuck-ok:\s*([\w ,-]+)", line.raw)
+    return bool(m) and (rid in re.split(r"[\s,]+", m.group(1)) or "all" in m.group(1))
+
+
+def sections(lines):
+    """[(heading Line or None, [body Lines])], a section running to the next heading of any level."""
+    out, cur, body = [], None, []
+    for ln in lines:
+        if ln.kind == "heading":
+            out.append((cur, body))
+            cur, body = ln, []
+        else:
+            body.append(ln)
+    out.append((cur, body))
+    return out
+
+
+def subtree(lines, i):
+    """Body of the heading at index i, down to the next heading of the same or a higher level."""
+    lvl = lines[i].level
+    j = i + 1
+    while j < len(lines) and not (lines[j].kind == "heading" and lines[j].level <= lvl):
+        j += 1
+    return lines[i + 1:j], j
+
+
+def count_sentences(body):
+    n = 0
+    for ln in body:
+        if ln.kind in ("table", "code", "bullet"):
+            n += max(1, len(SENT.findall(ln.text))) if ln.kind == "bullet" else 1
+        elif ln.kind in ("para", "quote"):
+            n += len(SENT.findall(ln.text)) or 1
+    return n
+
+
+def heading_text(ln):
+    return EMOJI.sub("", re.sub(r"^[\d.\s]+", "", ln.text)).strip(" *_:")
+
+
+def text_of(lines, kinds=("para", "bullet", "table", "quote", "heading")):
+    return "\n".join(ln.text for ln in lines if ln.kind in kinds)
+
+
+# ---------------------------------------------------------------- checks
+
+def check_lines(lines):
+    hits = []  # (line, sev, rid, match, hint)
+    doc_ok = markers(lines)
+
+    def hit(ln, sev, rid, match, per_line=True):
+        n = ln.n if ln is not None else 1
+        if rid in doc_ok and not per_line:
+            return
+        if per_line and ln is not None and line_exempt(ln, rid):
+            return
+        hits.append((n, sev, rid, match, RULES[rid][2]))
+
+    # bullet-fragmentation: share of text lines that are short bullets
+    units = [ln for ln in lines if ln.kind in ("bullet", "para")]
+    if len(units) >= 8:
+        short = [ln for ln in units if ln.kind == "bullet" and not ln.example and words(ln.text) <= 8]
+        share = len(short) / len(units)
+        if share > 0.4:
+            hit(short[0], FAIL if share > 0.6 else WARN, "bullet-fragmentation",
+                f"{len(short)} of {len(units)} text lines are short bullets ({share:.0%})", per_line=False)
+
+    # bold-everywhere and inline-header-list
+    spans, nwords, first_bold = 0, 0, None
+    run = []
+    for ln in lines:
+        if ln.kind in ("para", "bullet", "table") and not ln.example:
+            t = ln.text
+            nwords += words(t)
+            if ln.kind == "bullet" and LABEL.match(t):
+                t = LABEL.sub("", t, count=1)
+            found = len(BOLD.findall(t))
+            if found and first_bold is None:
+                first_bold = ln
+            spans += found
+        if ln.kind == "bullet":
+            if LABEL.match(ln.text):
+                run.append(ln)
+                continue
+        if len(run) >= 6:
+            hit(run[0], WARN, "inline-header-list", f"{len(run)} bullets start with a bold label")
+        run = []
+    if len(run) >= 6:
+        hit(run[0], WARN, "inline-header-list", f"{len(run)} bullets start with a bold label")
+    if nwords >= 50 and spans >= 3:
+        dens = spans * 100 / nwords
+        if dens > 2:
+            hit(first_bold, FAIL if dens > 4 else WARN, "bold-everywhere",
+                f"{spans} bold spans in {nwords} words ({dens:.1f} per 100)", per_line=False)
+
+    # heading-per-sentence
+    secs = [(h, b) for h, b in sections(lines) if h is not None]
+    # a catalog entry (a section holding a Bad: example) is a specimen, not prose under a heading
+    filled = [(h, count_sentences(b), any(x.example for x in b)) for h, b in secs]
+    filled = [(h, c, ex) for h, c, ex in filled if c > 0]
+    # the lede under the title (H1) is exempt: a one-paragraph opening is normal
+    short = [h for h, c, ex in filled if c <= 2 and not ex and h.level > 1]
+    if len(short) >= 3 and len(short) * 3 >= len(filled):
+        hit(short[0], FAIL, "heading-per-sentence",
+            f"{len(short)} of {len(filled)} sections hold 1 or 2 sentences", per_line=False)
+
+    # tables
+    i = 0
+    while i < len(lines):
+        if lines[i].kind in ("table", "tablesep"):
+            j = i
+            while j < len(lines) and lines[j].kind in ("table", "tablesep") and lines[j].n - lines[j - (j > i)].n <= 1:
+                j += 1
+            block = lines[i:j]
+            rows = [[c.strip() for c in re.split(r"(?<!\\)\|", ln.text.strip().strip("|"))] for ln in block
+                    if ln.kind == "table"]
+            data = rows[1:] if any(ln.kind == "tablesep" for ln in block) else rows
+            if len(data) >= 3 and all(len(r) == 2 for r in rows):
+                a = sum(words(r[0]) for r in data) / len(data)
+                b = sum(words(r[1]) for r in data) / len(data)
+                if a <= 4 and b >= 8:
+                    hit(block[0], WARN, "table-should-be-prose",
+                        f"2-column table, {len(data)} rows of label and sentence")
+            i = j
+        else:
+            i += 1
+
+    # nested-bullets: once per list
+    flagged = False
+    for ln in lines:
+        if ln.kind != "bullet":
+            flagged = False
+            continue
+        if ln.level >= 4 and not flagged:
+            hit(ln, WARN, "nested-bullets", f"list item at level {ln.level}")
+            flagged = True
+
+    # headings: emoji, soup, restating sections
+    h1s, prev, restating = 0, None, []
+    for ln in lines:
+        if ln.kind != "heading":
+            continue
+        e = EMOJI.search(ln.text)
+        if e:
+            hit(ln, FAIL, "emoji-headings", ln.text.strip())
+        if ln.level == 1:
+            h1s += 1
+            if h1s == 2:
+                hit(ln, WARN, "header-soup", f"second H1: {ln.text.strip()}")
+        if prev is not None and ln.level > prev + 1:
+            hit(ln, WARN, "header-soup", f"H{prev} then H{ln.level}: {ln.text.strip()}")
+        prev = ln.level
+        if RESTATE.match(heading_text(ln)):
+            hit(ln, WARN, "restating-section", heading_text(ln))
+            restating.append(ln)
+    if len(restating) >= 2:
+        hit(restating[1], FAIL, "summary-sandwich",
+            " + ".join(heading_text(x) for x in restating[:4]), per_line=False)
+
+    # horizontal rules and callouts
+    hrs = [ln for ln in lines if ln.kind == "hr"]
+    if len(hrs) > 3:
+        hit(hrs[3], WARN, "rule-separators", f"{len(hrs)} horizontal rules", per_line=False)
+    calls = [ln for ln in lines if (ln.kind == "quote" and CALLOUT_Q.match(ln.text))
+             or (ln.kind in ("para", "bullet") and CALLOUT_P.match(ln.text))]
+    if len(calls) > 3:
+        hit(calls[3], WARN, "callout-overuse", f"{len(calls)} callouts", per_line=False)
+
+    # structure-first: the first paragraph of the document
+    first = next((ln for ln in lines if ln.kind in ("para", "bullet", "table", "code")), None)
+    if first is not None and first.kind == "para":
+        m = STRUCT.match(re.sub(r"^[*_]+", "", first.text.strip()))
+        if m:
+            hit(first, WARN, "structure-first", m.group(0))
+    return hits
+
+
+# ---------------------------------------------------------------- output
+
+def report(name, path, hits, strict=False, show_all=False):
+    hits = sorted(hits, key=lambda h: (h[0], h[1] != FAIL))
+    fails = [h for h in hits if h[1] == FAIL]
+    warns = [h for h in hits if h[1] != FAIL]
+    shown = 0
+    for line, sev, rid, match, hint in hits:
+        if sev != FAIL:
+            if not show_all and shown >= MAX_WARN:
+                continue
+            shown += 1
+        m = match.replace("\n", " ")
+        m = m if len(m) <= 60 else m[:57] + "..."
+        print(f'{path}:{line}: {sev} {rid} "{m}" -> {hint}')
+    if len(warns) > shown:
+        print(f"... {len(warns) - shown} more WARN (--all to show)")
+    verdict = "FAIL" if fails or (strict and warns) else "PASS"
+    print(f"{name}: {verdict} {path}: {len(fails)} fail, {len(warns)} warn")
+    return verdict == "PASS"
+
+
+def run(argv, name, rules, checker, doc=__doc__):
+    """Shared command line for check-doc and check-design. checker(lines) -> hits."""
+    args = argv[1:]
+    if os.environ.get("UNSCHMUCKIFY", "").strip().lower() == "off":
+        print(f"{name}: skipped (UNSCHMUCKIFY=off)")
+        return 0
+    if not args or args[0] in ("-h", "--help"):
+        print(doc.strip())
+        return 0 if args else 2
+    if args[0] == "--list":
+        for rid, (sev, thr, hint) in rules.items():
+            print(f"{rid}\t{sev}\t{thr}\t{hint}")
+        return 0
+    strict, show_all = "--strict" in args, "--all" in args
+    paths = [a for a in args if a not in ("--strict", "--all")]
+    if not paths:
+        print(f"{name}: no file given")
+        return 2
+    ok = True
+    for path in paths:
+        try:
+            lines, _ = load(path)
+        except OSError as e:
+            print(f"{name}: cannot read {path}: {e.strerror}")
+            return 2
+        ok = report(name, path, checker(lines), strict, show_all) and ok
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv, NAME, RULES, check_lines))

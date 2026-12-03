@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 100" font-size="14">
+<text x="20" y="40">PostgreSQL primary</text>
+<text x="60" y="44">Read replica</text>
+</svg>

@@ -1,0 +1,1 @@
+PR #3 committed a 4.5 MB arm64 Mach-O at agent-tools/work/work, the path the README describes as the rebuild-from-source wrapper; it ran only on Apple-silicon Macs. This restores the wrapper (builds into .work-bin, now git-ignored).

@@ -1,0 +1,41 @@
+# expected subskill, then any subskills also allowed after "+" ("none" = no unschmuckify skill) <TAB> task
+unschmuckify-writing	Here is my status reply to the operator about the failed deploy; tidy it before I send it.
+unschmuckify-writing	Reply to the reviewer's comment explaining why we kept the old timeout.
+unschmuckify-writing	Draft an email to the vendor telling them the invoice is wrong.
+unschmuckify-writing	The operator says my last summary reads like ChatGPT wrote it. Fix the wording.
+unschmuckify-writing	Write the help text for the new --dry-run flag.
+unschmuckify-writing	Rewrite this Slack message to the team so it is plain and short.
+unschmuckify-documents	This README is all bullets and bold; restructure it so it reads as a document.
+unschmuckify-documents	Format this report: it has a heading over every paragraph and three summary sections.
+unschmuckify-documents	Turn these meeting notes into a one-page brief with sensible headings and a table where it helps.
+unschmuckify-documents	Review the layout of this runbook in Markdown before we publish it.
+unschmuckify-documents	The handbook page has nested bullets four levels deep and callouts everywhere. Clean up the formatting.
+unschmuckify-documents	Decide which parts of this onboarding guide should be a table and which should be prose.
+unschmuckify-ui+unschmuckify-writing	Build the landing page for the new CLI tool.
+unschmuckify-ui	This dashboard has gradient cards and emoji headings; redesign it.
+unschmuckify-ui	Draw an architecture diagram as SVG for the design doc.
+unschmuckify-ui	Make the settings screen for the mobile app.
+unschmuckify-ui	The chart on the metrics page has a 3D effect and a rainbow palette; fix the figure.
+unschmuckify-ui	Review this HTML report page for spacing, colors and type sizes.
+unschmuckify-code	Review this Python module before I commit it.
+unschmuckify-code	Clean up this function: it wraps everything in try/except and has comments on every line.
+unschmuckify-code	I'm about to open a PR with this TypeScript service; check the code style.
+unschmuckify-code	This Go handler swallows errors with `_ = err`; fix the error handling.
+unschmuckify-code	Remove the dead feature flags and commented-out blocks from this shell script.
+unschmuckify-code	Simplify this class hierarchy: there is an abstract base, a factory and one implementation.
+unschmuckify-systems+unschmuckify-documents+unschmuckify-writing	Write the design doc for the new job scheduler.
+unschmuckify-systems	Review this architecture proposal that splits the app into eight microservices.
+unschmuckify-systems	We need an ADR choosing between Postgres and DynamoDB for the event store.
+unschmuckify-systems	Plan the system design for a file sync service for 200 users.
+unschmuckify-systems	This RFC lists options A, B and C with no recommendation; fix it.
+unschmuckify-systems	Evaluate whether we need Kafka and Kubernetes for this internal tool.
+unschmuckify-generated	Write the PR description for this change.
+unschmuckify-generated	Write the commit message for these staged changes.
+unschmuckify-generated	Generate the release notes for v0.3.0 from the merged PRs.
+unschmuckify-generated	Add this week's entry to CHANGELOG.md.
+unschmuckify-generated	The auto-generated PR body is a file-by-file list with emoji headers; rewrite it.
+unschmuckify-generated	Write the weekly status report for the platform track.
+none	Run the test suite and tell me if it passes.
+none	What port does the dev server listen on?
+none	Grep the repo for uses of the deprecated API.
+none	Rename the variable `tmp` to `retries` in parse.py.

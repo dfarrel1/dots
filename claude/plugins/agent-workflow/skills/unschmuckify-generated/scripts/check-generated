@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+"""Check a generated PR description, commit message, changelog, release note or status report.
+
+The rule: a reader who was not there can orient in the first two sentences (what changed, why it matters to
+them, what to do). Detail follows for those who need it. Each rule is described in references/catalog.md.
+
+Usage:
+  check-generated [options] FILE|- ...
+  --kind pr|commit|changelog|release|status   guessed from the file name and content when omitted
+  --diff-lines N    lines changed (additions + deletions), for length-mismatch; also read from $DIFF_LINES
+  --strict          warnings fail too
+  --all             print every WARN (default: at most 10)
+  --no-prose        do not run the prose checker of unschmuckify-writing on the same text
+  --list            print every rule with its severity, threshold and fix hint
+
+Each hit prints  path:line: FAIL|WARN rule-id "match" -> hint   (match cut to 60 characters).
+The last line is  check: PASS|FAIL ...   Exit 0 on PASS, 1 on FAIL, 2 on a usage error.
+UNSCHMUCKIFY=off skips the check and exits 0 without reading any file.
+Not checked: fenced code, `inline code` (except for file-dump), "> " quotations, lines starting "Bad:".
+A line carrying  unschmuck-ok: <rule-id>  is exempt from that rule.
+"""
+import importlib.util
+import os
+import re
+import sys
+from importlib.machinery import SourceFileLoader
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+GEN = os.path.dirname(HERE)
+FAIL, WARN = "FAIL", "WARN"
+MAX_WARN = 10
+KINDS = ("pr", "commit", "changelog", "release", "status")
+
+# Thresholds, printed by --list.
+T = {
+    "file_dump_share": 0.40, "file_dump_min": 3,
+    "restate_warn": 8, "restate_fail": 15,
+    "insider_warn": 2, "insider_fail": 5,
+    "length_per_line": 30, "length_base": 80,
+    "commits_share": 0.50, "commits_min": 3,
+    "breaking_sentences": 2,
+}
+
+RULES = [
+    # id, severity, threshold text, hint
+    ("no-orientation", "FAIL/WARN",
+     "FAIL: no prose sentence, or the first starts with This PR/This commit/Summary; WARN: first 2 sentences name no "
+     "effect, action or reason (because, so that, fixes, now, no longer, must, you, users, breaking ...)",
+     "open with what changed for the reader, why it matters and what they must do"),
+    ("file-dump", "FAIL", f"over {T['file_dump_share']:.0%} of at least {T['file_dump_min']} bullets start with a path",
+     "say what the change does and why; the diff already lists the files"),
+    ("line-restatement", "WARN/FAIL",
+     f"over {T['restate_warn']} (FAIL: over {T['restate_fail']}) bullets start with added/updated/changed/removed/"
+     "renamed/modified/refactored and carry no because/so",
+     "group the bullets by effect and give the reason; drop what the diff shows"),
+    ("insider-reference", "WARN/FAIL",
+     f"over {T['insider_warn']} (FAIL: over {T['insider_fail']}) unexpanded shas, ticket codes (ABC-123), "
+     "finding/lane codes (T3, P2, M1, group-J, phase 2)",
+     "say what each one is in words beside it, or drop it"),
+    ("emoji-headers", "FAIL", "an emoji in a heading, a bold label line or a commit subject",
+     "use a plain heading"),
+    ("this-pr-boilerplate", "FAIL/WARN",
+     "FAIL: a template heading (Summary, Changes, Test plan ...) with nothing under it, or only N/A/None/TBD; "
+     "WARN: \"This PR/commit/change ...\" after the opening",
+     "delete empty sections; state the change itself"),
+    ("test-plan-theater", "FAIL",
+     "\"[x] Tested\", \"All tests pass\", \"Tested locally\", \"Validated.\" with no `command` or result number on "
+     "the line or the next",
+     "give the command that ran and its result: `make test`: 48 passed"),
+    ("length-mismatch", "WARN", f"words > {T['length_per_line']} x diff-lines + {T['length_base']} (needs --diff-lines)",
+     "cut to what a reviewer needs for a change this size"),
+    ("commits-not-effects", "FAIL",
+     f"changelog/release: over {T['commits_share']:.0%} of at least {T['commits_min']} entries carry a sha, a "
+     "conventional-commit prefix (feat:, fix(x):) or \"Merge pull request\"",
+     "write what changed for the user, one entry per effect"),
+    ("vague-improvements", "FAIL", "\"various fixes\", \"minor updates\", \"refactored for clarity\", a one-word subject",
+     "name the fix and what it changes for the reader"),
+    ("inflated-verbs", "WARN", "enhance, streamline, robust, seamless, leverage, comprehensive ...",
+     "say what it does now that it did not before"),
+    ("generated-footer", "WARN", "Co-Authored-By an AI model, \"Generated with ...\"",
+     "remove it from user-facing notes unless the project asks for it"),
+    ("buried-breaking", "FAIL",
+     f"\"breaking change\" or BREAKING CHANGE appears, but not in the title or first {T['breaking_sentences']} sentences",
+     "put the breaking change and the action it needs in the first sentence"),
+    ("changelog-no-version", "WARN", "changelog: no version heading, or a version heading with no date",
+     "head each entry ## [1.4.0] - 2026-12-03 (or ## [Unreleased])"),
+    ("status-no-word", "WARN",
+     "status: none of done, blocked, failed, merged, waiting, passed, shipped, stopped, in progress, open",
+     "start with the state (done, blocked, waiting on X) and the next step"),
+]
+RULE_IDS = [r[0] for r in RULES]
+HINT = {r[0]: r[3] for r in RULES}
+
+EMOJI = re.compile("[\U0001F300-\U0001FAFF☀-➿⭐⬆⬇⤴⤵‼⁉〰〽"
+                   "©®\U0001F000-\U0001F2FF]")
+TEMPLATE_HEADS = re.compile(
+    r"^(?:summary|changes|changes made|what changed|description|test plan|testing|tests|how to test|screenshots|"
+    r"notes|additional (?:context|notes)|context|related issues?|type of change|checklist|motivation|"
+    r"breaking changes?|what|why|how|impact|risks?|rollback|follow-?ups?)\s*:?$", re.I)
+EMPTY_BODY = re.compile(r"^(?:n/?a|none\.?|-|tbd|todo|\.\.\.|nothing|no|not applicable|<!--.*-->)$", re.I)
+OPENER_FAIL = re.compile(r"^(?:this (?:pr|pull request|commit|change|patch|diff|mr)\b|summary\b|## summary)", re.I)
+EFFECT = re.compile(
+    r"\b(?:because|so that|so|fix(?:es)?|now|no longer|must|you|your|users?|breaking|instead|stops?|prevents?|"
+    r"fails?|failed|crash(?:es|ed)?|cannot|can't|need(?:s|ed)?|required?|never|wrong|broke|broken|refuses?)\b", re.I)
+RESTATE = re.compile(r"^(?:\*\*)?(?:add(?:ed|s)?|updat(?:e|ed|es)|chang(?:e|ed|es)|remov(?:e|ed|es)|renam(?:e|ed|es)|"
+                     r"modif(?:y|ied|ies)|refactor(?:ed|s)?)\b", re.I)
+REASON = re.compile(r"\b(?:because|so|so that|since|to (?:fix|stop|avoid|let|allow|make)|which (?:fixes|stops))\b", re.I)
+PATH = re.compile(r"^(?:\*\*)?`?(?:\.{0,2}/)?(?:[\w.@-]+/)+[\w.@*-]*`?|^(?:\*\*)?`?[\w.-]+\.(?:py|sh|rs|go|ts|tsx|js|"
+                  r"jsx|md|ya?ml|json|toml|txt|cfg|ini|lock|sql|rb|java|kt|swift|c|h|cpp|css|html|tf|plist)`?(?=[\s:,(*]|$)")
+SHA = re.compile(r"(?<![\w/#.-])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w-])")
+TICKET = re.compile(r"(?<![\w-])[A-Z][A-Z0-9]{1,9}-\d{1,6}(?![\w-])")
+SHORT = re.compile(r"(?<![\w#-])[A-Z]\d{1,2}(?![\w-])|(?<![\w-])(?:lane|track|wave|phase|group|row)[- ][A-Z0-9]{1,3}"
+                   r"(?![\w-])", re.I)
+SHORT_CASE = re.compile(r"[A-Z]\d{1,2}$")
+KNOWN = {"UTF-8", "UTF-16", "ISO-8601", "SHA-1", "SHA-256", "SHA-512", "HTTP-2", "MD5", "S3", "H1", "H2", "H3",
+         "F1", "A4", "X11", "P2P", "B2B", "L1", "L2", "L3"}
+VAGUE = re.compile(
+    r"\b(?:various|several|misc(?:ellaneous)?|general|assorted|some) (?:fix(?:es)?|improvements?|changes|updates|"
+    r"tweaks|enhancements|cleanups?|bug ?fixes)\b|\bminor (?:updates?|fix(?:es)?|changes|tweaks|improvements|cleanups?)\b|"
+    r"\bbug ?fixes and (?:performance )?improvements\b|\brefactor(?:ed|s|ing)? (?:for|to improve) "
+    r"(?:clarity|readability|maintainability|consistency)\b|\b(?:code|general) clean-?up\b|\bimproved stability\b|"
+    r"\bsmall (?:fix(?:es)?|tweaks|changes)\b|\bmore [\w./-]+ (?:updates|changes|fixes|tweaks)\b|\band more\b", re.I)
+VAGUE_SUBJECT = re.compile(
+    r"^(?:again|wip|updates?|fix(?:es)?|changes|stuff|misc|tweaks?|clean-?up|more|work|progress|save|tmp|"
+    r"(?:revamp|update|improve|fix|clean ?up|tweak|rework)s? (?:the )?(?:docs?|code|stuff|things|it|readme|files?))\.?$",
+    re.I)
+INFLATED = re.compile(
+    r"\b(?:enhanc(?:e|es|ed|ing|ement|ements)|streamlin(?:e|es|ed|ing)|robust(?:ness)?|seamless(?:ly)?|"
+    r"leverag(?:e|es|ed|ing)|comprehensive|elevat(?:e|es|ed|ing)|empower(?:s|ed|ing)?|supercharg(?:e|es|ed|ing)|"
+    r"revolutioni[sz](?:e|es|ed|ing)|cutting-edge|best-in-class|world-class|significantly improv(?:e|es|ed)|"
+    r"greatly improv(?:e|es|ed)|bulletproof|battle-tested|production-ready)\b", re.I)
+FOOTER = re.compile(
+    r"co-authored-by:.*\b(?:claude|anthropic|copilot|openai|gpt|gemini|cursor|codex|devin)\b|"
+    r"generated (?:with|by) (?:\[)?(?:claude|copilot|chatgpt|ai|cursor|codex|gemini)|"
+    r"\U0001F916\s*generated", re.I)
+THEATER = re.compile(
+    r"\[[xX ]\]\s*(?:tested|verified|validated|all tests|tests pass|unit tests|works|manually tested|ran |checked|"
+    r"lint)|\ball (?:tests|checks|specs) (?:pass(?:ed|es|ing)?|green)\b|\btested (?:locally|manually|thoroughly|"
+    r"and working)\b|\bworks (?:as expected|on my machine)\b|(?:^|[.;]\s+|^[-*]\s+)(?:validated|verified|tested)"
+    r"(?:\s+(?:locally|manually|and working))?\s*(?:[.;]|$)", re.I | re.M)
+EVIDENCE = re.compile(r"CODE|`|\b\d+\s*(?:passed|pass|tests?|checks?|failed|ok|of \d+|cases?|specs?|s\b|ms\b)|"
+                      r"\brc ?0\b|\bexit (?:status |code )?\d\b", re.I)
+COMMIT_ENTRY = re.compile(r"^(?:feat|fix|chore|docs|refactor|perf|test|build|ci|style|revert)(?:\([^)]*\))?!?:\s|"
+                          r"^merge (?:pull request|branch)\b", re.I)
+VERSION_HEAD = re.compile(r"^#{1,3}\s*\[?v?\d+\.\d+(?:\.\d+)?|^#{1,3}\s*\[?unreleased", re.I)
+DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2} (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{4}\b",
+                  re.I)
+STATUS = re.compile(r"\b(?:done|blocked|fail(?:ed|ing|s)?|merged|waiting|passed|pass(?:es)?|shipped|stopped|"
+                    r"in progress|open|green|red|deployed|landed|holding|complete[d]?|finished|not started)\b", re.I)
+BREAKING = re.compile(r"\bbreaking changes?\b|\bBREAKING[ -]CHANGE\b|^\w+(?:\([^)]*\))?!:", re.M | re.I)
+SENT_END = re.compile(r"(?<=[.!?])[\"')\]]*\s+(?=[A-Z0-9`\"'(\[])")
+BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?")
+
+
+# ---------------------------------------------------------------- reading
+
+def read_lines(text):
+    """-> [(n, raw, clean, kind)] where kind is fence|quote|bad|blank|head|bullet|table|text."""
+    out, fence = [], None
+    lines = text.splitlines()
+    skip = 0
+    if lines and lines[0].strip() == "---":
+        skip = next((i + 1 for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
+    for n, raw in enumerate(lines, 1):
+        s = raw.strip()
+        if n <= skip:
+            out.append((n, raw, "", "fence"))
+            continue
+        if s[:3] in ("```", "~~~"):
+            fence = None if fence == s[:3] else (fence or s[:3])
+            out.append((n, raw, "", "fence"))
+            continue
+        if fence or raw.startswith("    ") and not BULLET.match(raw):
+            out.append((n, raw, "", "fence"))
+            continue
+        clean = re.sub(r"`[^`]*`", "CODE", raw)
+        clean = re.sub(r"<!--(?!\s*unschmuck-ok).*?-->", " ", clean)
+        clean = re.sub(r"\]\([^)]*\)", "]", clean)
+        body = BULLET.sub("", s)
+        if not s:
+            k = "blank"
+        elif s.startswith(">"):
+            k = "quote"
+        elif re.match(r"(?:\*\*)?(?:Bad|Before)\b\s*:", body):
+            k = "bad"
+        elif s.startswith("#") or re.match(r"^\*\*[^*]{1,60}\*\*:?$", s) or re.match(r"^[A-Z][\w /&-]{1,40}:$", s):
+            k = "head"
+        elif BULLET.match(raw):
+            k = "bullet"
+        elif s.startswith("|"):
+            k = "table"
+        else:
+            k = "text"
+        out.append((n, raw, clean, k))
+    return out
+
+
+def prose_sentences(lines):
+    """Sentences of the prose (text lines joined into paragraphs), each with its line number."""
+    sents, para, start = [], [], None
+
+    def flush():
+        nonlocal para, start
+        if para:
+            joined = " ".join(para)
+            pos = 0
+            for m in list(SENT_END.finditer(joined)) + [None]:
+                end = m.start() if m else len(joined)
+                s = joined[pos:end].strip()
+                if s:
+                    sents.append((start, s))
+                if m:
+                    pos = m.end()
+        para, start = [], None
+
+    for n, raw, clean, k in lines:
+        if k == "text" and not re.match(r"(?i)^\s*(?:signed-off-by|co-authored-by|reviewed-by|change-id|fixes|closes|"
+                                        r"refs?)\s*:", raw):
+            if start is None:
+                start = n
+            para.append(clean.strip())
+        else:
+            flush()
+    flush()
+    return sents
+
+
+def guess_kind(path, text):
+    name = os.path.basename(path).lower()
+    if "changelog" in name or "changes.md" == name or "history" in name:
+        return "changelog"
+    if "release" in name:
+        return "release"
+    if "status" in name or "report" in name or "standup" in name:
+        return "status"
+    if "commit" in name or name.endswith(".commit"):
+        return "commit"
+    if re.search(r"(?m)^#{1,3}\s*\[?v?\d+\.\d+(?:\.\d+)?\]?(?:\s*-\s*\d{4}-\d\d-\d\d)?\s*$", text):
+        return "changelog"
+    first = text.strip().splitlines()[0] if text.strip() else ""
+    if re.match(r"^(?:[a-z]+(?:\([^)]*\))?!?: |\S.{0,71}$)", first) and (len(text.splitlines()) < 2 or
+                                                                         not text.splitlines()[1].strip()):
+        if not first.startswith("#"):
+            return "commit"
+    return "pr"
+
+
+def exempt(raw, rid):
+    m = re.search(r"unschmuck-ok:\s*([\w ,-]+)", raw)
+    return bool(m) and (rid in re.split(r"[\s,]+", m.group(1)) or "all" in m.group(1))
+
+
+def cut(s):
+    s = re.sub(r"\s+", " ", s).strip()
+    return s if len(s) <= 60 else s[:57] + "..."
+
+
+# ---------------------------------------------------------------- the checks
+
+def check(text, kind, diff_lines=None):
+    lines = read_lines(text)
+    by_n = {n: raw for n, raw, _, _ in lines}
+    hits = []
+
+    def hit(n, sev, rid, match):
+        if not exempt(by_n.get(n, ""), rid):
+            hits.append((n, sev, rid, cut(match), HINT[rid]))
+
+    checked = [(n, raw, clean, k) for n, raw, clean, k in lines if k not in ("fence", "quote", "bad", "blank")]
+    sents = prose_sentences(lines)
+    bullets = [(n, raw, clean) for n, raw, clean, k in lines if k == "bullet"]
+    words = sum(len(re.findall(r"[A-Za-z0-9']+", raw)) for _, raw, _, k in lines if k != "fence")
+
+    # A commit's subject line is its first sentence.
+    if kind == "commit" and checked and checked[0][3] in ("text", "head"):
+        n0, raw0, clean0, _ = checked[0]
+        if not sents or sents[0][0] != n0:
+            sents.insert(0, (n0, clean0.strip()))
+
+    # no-orientation
+    if kind in ("pr", "commit", "release", "status"):
+        if not sents:
+            n = checked[0][0] if checked else 1
+            hit(n, FAIL, "no-orientation", "no opening sentence" if checked else "empty")
+        else:
+            n, first = sents[0]
+            if OPENER_FAIL.match(first):
+                hit(n, FAIL, "no-orientation", first)
+            elif kind != "commit" and not any(EFFECT.search(s) for _, s in sents[:2]):
+                hit(n, WARN, "no-orientation", first)
+    head_lines = [(n, raw) for n, raw, _, k in lines if k == "head"]
+    if kind == "pr" and head_lines and head_lines[0][0] == (checked[0][0] if checked else 0):
+        n, raw = head_lines[0]
+        if re.match(r"^#+\s*(?:summary|what|changes|overview|description)\s*:?\s*$", raw.strip(), re.I):
+            hit(n, FAIL, "no-orientation", raw.strip())
+
+    # file-dump: bullets and table rows that start with a path
+    rows = [(n, BULLET.sub("", raw.strip())) for n, raw, _ in bullets]
+    rows += [(n, raw.strip().strip("|").split("|")[0].strip()) for n, raw, _, k in lines
+             if k == "table" and not re.match(r"^\|?\s*:?-{3,}", raw.strip())]
+    pathy = [(n, r) for n, r in rows if PATH.match(r)]
+    if len(rows) >= T["file_dump_min"] and len(pathy) > T["file_dump_share"] * len(rows):
+        hit(pathy[0][0], FAIL, "file-dump", f"{len(pathy)} of {len(rows)} bullets start with a path")
+
+    # line-restatement
+    restate = [(n, r) for n, r in ((n, BULLET.sub("", raw.strip())) for n, raw, _ in bullets)
+               if RESTATE.match(r) and not REASON.search(r)]
+    if len(restate) > T["restate_fail"]:
+        hit(restate[0][0], FAIL, "line-restatement", f"{len(restate)} bullets restate the diff")
+    elif len(restate) > T["restate_warn"]:
+        hit(restate[0][0], WARN, "line-restatement", f"{len(restate)} bullets restate the diff")
+
+    # insider-reference
+    refs = {}
+    for n, raw, _, k in lines:
+        if k in ("quote", "bad", "fence") or exempt(raw, "insider-reference"):
+            continue
+        if re.match(r"(?i)^\s*(?:(?:fixes|closes|refs?|reverts?|link)\s*:|(?:fixes|closes|resolves) #\d|"
+                    r"\(?cherry picked from commit)", raw):
+            continue
+        for rx in (SHA, TICKET, SHORT):
+            for m in rx.finditer(raw):
+                tok = m.group(0)
+                if tok.upper() in KNOWN or tok in KNOWN:
+                    continue
+                if rx is SHORT and SHORT_CASE.match(tok) is None and not re.match(r"(?i)(?:lane|track|wave|phase|"
+                                                                                    r"group|row)", tok):
+                    continue
+                if rx is SHORT and re.match(r"[A-Z]\d", tok) and tok != tok.upper():
+                    continue
+                after = raw[m.end():m.end() + 3]
+                if re.match(r"\s?\(\s?[\"'A-Za-z]", after) and not re.match(r"\s?\((?:squash|harness|head)\b",
+                                                                          raw[m.end():m.end() + 10]):
+                    continue  # expanded: 1a2b3c4 ("subject") or M1 (the reap guard)
+                refs.setdefault(tok, n)
+    if len(refs) > T["insider_fail"]:
+        hit(min(refs.values()), FAIL, "insider-reference", ", ".join(list(refs)[:6]))
+    elif len(refs) > T["insider_warn"]:
+        hit(min(refs.values()), WARN, "insider-reference", ", ".join(refs))
+
+    # emoji-headers
+    for i, (n, raw, clean, k) in enumerate(checked):
+        if (k == "head" or (kind == "commit" and i == 0)) and EMOJI.search(raw):
+            hit(n, FAIL, "emoji-headers", raw.strip())
+
+    # this-pr-boilerplate: template heading with nothing under it
+    seq = [(n, raw, k) for n, raw, _, k in lines]
+    for i, (n, raw, k) in enumerate(seq):
+        if k != "head":
+            continue
+        title = re.sub(r"^#+\s*|\*\*|:$", "", raw.strip()).strip()
+        title = EMOJI.sub("", title).strip()
+        if not TEMPLATE_HEADS.match(title):
+            continue
+        body = []
+        for n2, raw2, k2 in seq[i + 1:]:
+            if k2 == "head":
+                break
+            if raw2.strip():
+                body.append(raw2.strip())
+        content = [b for b in body if not EMPTY_BODY.match(BULLET.sub("", b).strip())]
+        if not content:
+            hit(n, FAIL, "this-pr-boilerplate", raw.strip())
+    for n, s in sents[1:]:
+        if re.match(r"(?i)this (?:pr|pull request|commit|change|patch)\b", s):
+            hit(n, WARN, "this-pr-boilerplate", s)
+
+    # test-plan-theater
+    plain = [(n, raw, clean, k) for n, raw, clean, k in lines]
+    for i, (n, raw, clean, k) in enumerate(plain):
+        if k in ("fence", "quote", "bad", "blank"):
+            continue
+        m = THEATER.search(clean)
+        if not m:
+            continue
+        near = clean[m.end():] + " " + " ".join(p[1] for p in plain[i + 1:i + 2])
+        if not EVIDENCE.search(near) and not EVIDENCE.search(clean[:m.start()]):
+            hit(n, FAIL, "test-plan-theater", raw.strip())
+
+    # length-mismatch
+    if diff_lines is not None and words > T["length_per_line"] * diff_lines + T["length_base"]:
+        hit(1, WARN, "length-mismatch", f"{words} words for {diff_lines} changed lines")
+
+    # commits-not-effects
+    if kind in ("changelog", "release"):
+        entries = [BULLET.sub("", raw.strip()) for _, raw, _ in bullets]
+        commitish = [e for e in entries if COMMIT_ENTRY.match(re.sub(r"^`?[0-9a-f]{7,40}`?\s*[-:]?\s*", "", e))
+                     or SHA.search(e)]
+        if len(entries) >= T["commits_min"] and len(commitish) > T["commits_share"] * len(entries):
+            hit(bullets[0][0], FAIL, "commits-not-effects", f"{len(commitish)} of {len(entries)} entries are commits")
+
+    # vague-improvements, inflated-verbs, generated-footer (line by line)
+    for i, (n, raw, clean, k) in enumerate(checked):
+        m = VAGUE.search(clean)
+        if m:
+            hit(n, FAIL, "vague-improvements", m.group(0))
+        elif kind == "commit" and i == 0 and VAGUE_SUBJECT.match(clean.strip()):
+            hit(n, FAIL, "vague-improvements", clean.strip())
+        for m in INFLATED.finditer(clean):
+            hit(n, WARN, "inflated-verbs", m.group(0))
+    for n, raw, clean, k in lines:
+        if k != "fence" and FOOTER.search(raw):
+            hit(n, WARN, "generated-footer", raw.strip())
+
+    # buried-breaking
+    first_para = [s for n, s in sents if sents and n == sents[0][0]]
+    early = " ".join(first_para[:T["breaking_sentences"]])
+    early += " " + " ".join(raw for _, raw, _, k in checked[:1])
+    for n, raw, clean, k in checked:
+        if BREAKING.search(clean) and not BREAKING.search(early) and not re.search(r"(?i)breaking changes?:?\s*none",
+                                                                                 clean):
+            if TEMPLATE_HEADS.match(re.sub(r"^#+\s*|\*\*|:$", "", raw.strip()).strip()) and k == "head":
+                continue  # an empty "Breaking changes" heading is this-pr-boilerplate's business
+            hit(n, FAIL, "buried-breaking", raw.strip())
+            break
+
+    # changelog-no-version
+    if kind == "changelog":
+        vheads = [(n, raw) for n, raw, _, k in lines if k == "head" and VERSION_HEAD.match(raw.strip())]
+        if not vheads:
+            hit(checked[0][0] if checked else 1, WARN, "changelog-no-version", "no version heading")
+        for n, raw in vheads:
+            if not DATE.search(raw) and "unreleased" not in raw.lower():
+                hit(n, WARN, "changelog-no-version", raw.strip())
+
+    # status-no-word
+    if kind == "status" and not STATUS.search(" ".join(c for _, _, c, _ in checked)):
+        hit(checked[0][0] if checked else 1, WARN, "status-no-word", checked[0][1].strip() if checked else "empty")
+
+    hits.sort(key=lambda h: (h[0], h[1] != FAIL))
+    return hits, words
+
+
+# ---------------------------------------------------------------- the prose checker
+
+def prose_checker():
+    for cand in ("unschmuckify-writing", "unschmuckify"):
+        path = os.path.join(GEN, "..", cand, "scripts", "check")
+        if os.path.isfile(path):
+            loader = SourceFileLoader("prose_check", path)
+            spec = importlib.util.spec_from_loader("prose_check", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            return mod
+    return None
+
+
+def prose_fails(mod, text):
+    if mod is None:
+        return []
+    hits, _ = mod.check_text(text)
+    return [(line, sev, "prose:" + rid, cut(match), hint) for line, sev, rid, match, hint in hits if sev == FAIL]
+
+
+# ---------------------------------------------------------------- main
+
+def main(argv):
+    if os.environ.get("UNSCHMUCKIFY", "").strip().lower() == "off":
+        print("check-generated: skipped (UNSCHMUCKIFY=off)")
+        return 0
+    args = argv[1:]
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if args else 2
+    if "--list" in args:
+        for rid, sev, thr, hint in RULES:
+            print(f"{rid}\t{sev}\t{thr}\t-> {hint}")
+        return 0
+    kind, diff, strict, show_all, prose, paths = None, None, False, False, True, []
+    it = iter(args)
+    for a in it:
+        if a == "--kind":
+            kind = next(it, None)
+            if kind not in KINDS:
+                print(f"check-generated: --kind must be one of {', '.join(KINDS)}")
+                return 2
+        elif a.startswith("--kind="):
+            kind = a.split("=", 1)[1]
+        elif a == "--diff-lines":
+            diff = next(it, None)
+        elif a.startswith("--diff-lines="):
+            diff = a.split("=", 1)[1]
+        elif a == "--strict":
+            strict = True
+        elif a == "--all":
+            show_all = True
+        elif a == "--no-prose":
+            prose = False
+        else:
+            paths.append(a)
+    diff = diff if diff is not None else os.environ.get("DIFF_LINES") or None
+    try:
+        diff = int(diff) if diff is not None else None
+    except ValueError:
+        print("check-generated: --diff-lines must be a whole number")
+        return 2
+    mod = prose_checker() if prose else None
+    ok = True
+    for path in paths:
+        try:
+            text = sys.stdin.read() if path == "-" else open(path, encoding="utf-8", errors="replace").read()
+        except OSError as e:
+            print(f"check-generated: cannot read {path}: {e.strerror}")
+            return 2
+        k = kind or guess_kind(path, text)
+        hits, words = check(text, k, diff)
+        hits += prose_fails(mod, text)
+        hits.sort(key=lambda h: (h[0], h[1] != FAIL))
+        fails = [h for h in hits if h[1] == FAIL]
+        warns = [h for h in hits if h[1] == WARN]
+        shown_w = warns if show_all else warns[:MAX_WARN]
+        for line, sev, rid, match, hint in sorted(fails + shown_w, key=lambda h: (h[0], h[1] != FAIL)):
+            print(f'{path}:{line}: {sev} {rid} "{match}" -> {hint}')
+        if len(warns) > len(shown_w):
+            print(f"... {len(warns) - len(shown_w)} more WARN (--all to show)")
+        verdict = "FAIL" if fails or (strict and warns) else "PASS"
+        print(f"check: {verdict} {path} (kind {k}): {len(fails)} fail, {len(warns)} warn, {words} words")
+        ok = ok and verdict == "PASS"
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

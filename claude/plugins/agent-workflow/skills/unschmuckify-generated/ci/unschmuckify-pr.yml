@@ -1,0 +1,53 @@
+# Checks a pull request's description, and CHANGELOG.md when the PR changes it, with check-generated
+# from the unschmuckify-generated skill. It reports and does not block.
+#
+# Install: copy this file to .github/workflows/unschmuckify-pr.yml, copy scripts/check-generated into the
+# repository, and set CHECK_GENERATED below to its path.
+#
+# To make it required: delete both `continue-on-error: true` lines, then add the "unschmuckify" check to the
+# branch protection rule or ruleset of the default branch (Settings > Rules > Required status checks).
+#
+# The UNSCHMUCKIFY=off switch does not apply here: CI checks the final text.
+name: unschmuckify
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize]
+
+permissions:
+  contents: read
+
+env:
+  CHECK_GENERATED: tools/check-generated   # path of check-generated in this repository
+
+jobs:
+  unschmuckify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the PR description
+        continue-on-error: true
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          ADDITIONS: ${{ github.event.pull_request.additions }}
+          DELETIONS: ${{ github.event.pull_request.deletions }}
+          UNSCHMUCKIFY: "on"
+        run: |
+          printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          export DIFF_LINES=$((ADDITIONS + DELETIONS))
+          python3 "$CHECK_GENERATED" --kind pr --no-prose "$RUNNER_TEMP/pr-body.md"
+
+      - name: Check CHANGELOG.md if this PR changes it
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          UNSCHMUCKIFY: "on"
+        run: |
+          if git diff --name-only "$BASE_SHA" HEAD | grep -qx 'CHANGELOG.md'; then
+            python3 "$CHECK_GENERATED" --kind changelog --no-prose CHANGELOG.md
+          else
+            echo "CHANGELOG.md not changed"
+          fi
