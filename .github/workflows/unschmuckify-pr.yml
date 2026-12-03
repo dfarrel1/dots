@@ -32,10 +32,12 @@ jobs:
         continue-on-error: true
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
-          DIFF_LINES: ${{ github.event.pull_request.additions + github.event.pull_request.deletions }}
+          ADDITIONS: ${{ github.event.pull_request.additions }}
+          DELETIONS: ${{ github.event.pull_request.deletions }}
           UNSCHMUCKIFY: "on"
         run: |
           printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          export DIFF_LINES=$((ADDITIONS + DELETIONS))
           python3 "$CHECK_GENERATED" --kind pr "$RUNNER_TEMP/pr-body.md"
 
       - name: Check CHANGELOG.md if this PR changes it
