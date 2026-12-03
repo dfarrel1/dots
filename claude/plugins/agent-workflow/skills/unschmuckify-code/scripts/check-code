@@ -1,0 +1,665 @@
+#!/usr/bin/env python3
+"""Check source code for the LLM coding habits in references/code.md.
+
+Usage:
+  check-code FILE|DIR [FILE|DIR ...]   Python is read with ast; js/ts/go/rs/sh/java/kt/swift/rb/c/zig by pattern
+  check-code --strict FILE|DIR         treat warnings as failures too
+  check-code --all FILE|DIR            print every WARN (by default at most 10 are shown)
+  check-code --list                    print every rule: id, severity, fix hint
+
+Environment: UNSCHMUCKIFY=off skips the check (prints one line, exits 0, reads no file). "on" and
+"final-only" (the default) run it; they only change when agents call it.
+
+Output is hits only. Each hit prints  path:line: SEVERITY rule-id "matched text" -> fix hint
+(the match is at most 60 characters; no other input text is echoed). Every FAIL is printed.
+  FAIL  the habit is present; fix it before the code is committed.
+  WARN  often the habit; read the line and keep it only if it is the plain way to write it.
+After each argument:  check-code: PASS|FAIL <path>: N fail, M warn
+
+Exit status: 0 when nothing FAILs (with --strict: nothing at all), 1 when something does, 2 on a usage error.
+
+Skipped: vendor/, third_party/, node_modules/, .git/, build output, virtualenvs, minified files, and files marked
+generated ("Code generated", "DO NOT EDIT", "@generated" in the first lines).
+Any line carrying the marker  unschmuck-ok: <rule-id>  is exempt from that rule on that line.
+"""
+import ast
+import io
+import os
+import re
+import sys
+import tokenize
+
+FAIL, WARN = "FAIL", "WARN"
+MAX_WARN = 10  # WARN lines shown without --all
+
+# Every id here has a "### <id>:" entry in references/code.md; tests/test_check_code.py enforces that.
+HINTS = {
+    "swallowed-error": "handle the error, return it, or catch the one exception you expect and say why it is safe",
+    "log-and-rethrow": "log or rethrow, not both; the caller that handles it logs it once",
+    "narrating-comment": "delete the comment, or say why the code does this",
+    "session-comment": "say why the code is this way in terms a reader can check; the conversation is gone",
+    "apology-comment": "fix the code, or state the known limit and its trigger plainly",
+    "vcs-comment": "say why the value is what it is, or delete the comment; git keeps the history",
+    "dead-flag": "delete the dead branch, flag or commented-out code; git keeps the history",
+    "placeholder": "write the code, or leave the region unchanged",
+    "needless-abstraction": "use the concrete class or call the function directly until a second use exists",
+    "over-configuration": "keep the parameters a caller sets today; add one when a caller needs it",
+    "defensive-impossible": "delete the check; the value cannot be None or the wrong type here",
+    "print-debug": "delete the debug output, or use the module's logger at debug level",
+    "hollow-test": "assert on the behavior, with real collaborators where you can",
+    "silenced-test": "fix the cause, or report the failing test plainly",
+    "filler-docstring": "say what it takes, returns and raises",
+    "decorated-log": "plain text with the numbers: log.info(\"import started: %d files\", n)",
+    "vague-error": "say what failed, on which input, and what the reader can do about it",
+}
+
+
+def rule_ids():
+    return sorted(HINTS)
+
+
+def find_prose_checker():
+    """The prose checker: the sibling unschmuckify-writing skill first, then this skill's own scripts/check."""
+    skill = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for cand in (os.path.join(skill, "..", "unschmuckify-writing", "scripts", "check"),
+                 os.path.join(skill, "scripts", "check")):
+        if os.path.isfile(cand):
+            return os.path.normpath(cand)
+    return None
+
+
+SKIP_DIRS = {".git", "node_modules", "vendor", "third_party", "dist", "build", "__pycache__", ".venv", "venv",
+             ".tox", ".mypy_cache", "target", ".next"}
+LANG = {".py": "py", ".js": "c", ".jsx": "c", ".ts": "c", ".tsx": "c", ".mjs": "c", ".cjs": "c", ".go": "c",
+        ".rs": "c", ".java": "c", ".kt": "c", ".swift": "c", ".c": "c", ".h": "c", ".cc": "c", ".cpp": "c",
+        ".zig": "c", ".sh": "sh", ".bash": "sh", ".zsh": "sh", ".rb": "sh"}
+
+
+def lang_of(path, head):
+    ext = os.path.splitext(path)[1].lower()
+    if ext in LANG:
+        return LANG[ext]
+    if not ext and head.startswith("#!"):
+        first = head.splitlines()[0]
+        if "python" in first:
+            return "py"
+        if re.search(r"\b(?:ba|z|da)?sh\b", first):
+            return "sh"
+        if "node" in first:
+            return "c"
+    return None
+
+
+def generated(path, text):
+    if ".min." in os.path.basename(path) or path.endswith(("_pb2.py", ".pb.go", "_generated.go")):
+        return True
+    return bool(re.search(r"Code generated|DO NOT EDIT|@generated", "\n".join(text.splitlines()[:5])))
+
+
+def collect(args):
+    files = []
+    for a in args:
+        if os.path.isdir(a):
+            for root, dirs, names in os.walk(a):
+                dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.endswith(".egg-info"))
+                files += [(a, os.path.join(root, n)) for n in sorted(names)]
+        else:
+            files.append((a, a))
+    return files
+
+
+# ---------------------------------------------------------------- comments
+
+APOLOGY = re.compile(
+    r"\b(?:sorry|i apologi[sz]e|hack(?:y|ish)?|kludge|not sure (?:if|whether|why|this|it)|this should work|should work now|"
+    r"hopefully|fingers crossed|temporary fix|quick fix|i think|i guess|i believe|i hope|might not work|"
+    r"for some reason|no idea why|don'?t know why|seems to work|probably works|works for now)\b", re.I)
+SESSION = re.compile(
+    r"\b(?:as discussed|as (?:you )?requested|per (?:the|your|our) (?:review|request|feedback|discussion|conversation|chat)|"
+    r"we (?:settled|agreed|decided)|the approach we|fixed per|as suggested|as mentioned (?:above|earlier)|"
+    r"from the (?:chat|conversation|session)|the user (?:wants|asked)|you asked)\b", re.I)
+VCS = re.compile(
+    r"^\s*(?:new|updated|changed|added|fixed|modified|refactored)\s*[:.!]?\s*$|"
+    r"\b(?:changed|updated|bumped|increased|decreased|reduced|raised|lowered) from \S+ to\b|"
+    r"\b(?:on|after|per) (?:code )?review\b|\bpreviously (?:was|used|called|returned)\b|\bold version\b", re.I)
+PLACEHOLDER = re.compile(
+    r"\bTODO:?\s*(?:implement|add (?:the )?(?:logic|implementation)|fill (?:this )?in)\b|"
+    r"\.\.\.\s*(?:rest|remaining|existing|other|more)\b|"
+    r"\b(?:rest of (?:the )?(?:code|implementation|function|file|logic)|existing code|your code here|"
+    r"(?:implementation|logic) goes here|add (?:your )?(?:logic|implementation) here)\b", re.I)
+FILLER = re.compile(
+    r"\b(?:robust(?:ly)?|seamless(?:ly)?|comprehensive(?:ly)?|elegant(?:ly)?|leverag\w+|powerful|cutting-edge|"
+    r"gracefully handles|efficiently handles|delv\w+|utiliz\w+|state-of-the-art|blazing(?:ly)? fast)\b", re.I)
+NARRATE_VERB = re.compile(
+    r"^(?:increment|decrement|set|sets|get|gets|return|returns|loop (?:over|through)|iterate (?:over|through)|"
+    r"call|calls|import|define|initialize|initialise|create|creates|read|load|open|check if|parse|print|"
+    r"append|add|update)\b", re.I)
+CODEISH = re.compile(
+    r"^\s*(?:[\w.\[\]'\"]+\s*(?:=|\+=|-=)\s*\S|return\b|if .*[:{]\s*$|for .*[:{]\s*$|while .*[:{]\s*$|import \w|"
+    r"from [\w.]+ import|def \w+\(|class \w+|[})\]];?\s*$|[\w.]+\(.*\)\s*;?\s*$|(?:const|let|var|func|fn) \w|"
+    r"print\(|elif |else\s*[:{]|try\s*[:{]|except\b)")
+STOP = {"the", "a", "an", "of", "to", "in", "on", "for", "and", "or", "with", "from", "into", "by", "is", "it",
+        "this", "that", "as", "at", "be", "all", "each", "our", "we", "new", "now", "then"}
+
+
+def words(s):
+    out = []
+    for w in re.findall(r"[A-Za-z][A-Za-z0-9]*", s):
+        for part in re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])", w):
+            out.append(part.lower())
+    return out
+
+
+def stem(w):
+    return w[:-1] if len(w) > 3 and w.endswith("s") else w
+
+
+def comments_py(text):
+    out, lines = [], text.splitlines()
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.COMMENT:
+                line = tok.start[0]
+                code = lines[line - 1][:tok.start[1]]
+                out.append((line, tok.string[1:].strip(), code.strip()))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return comments_regex(text, "sh")
+    return out
+
+
+def _outside_quotes(prefix):
+    return prefix.count('"') % 2 == 0 and prefix.count("'") % 2 == 0 and prefix.count("`") % 2 == 0
+
+
+def comments_regex(text, lang):
+    out, block = [], False
+    for n, raw in enumerate(text.splitlines(), 1):
+        if lang == "sh":
+            if n == 1 and raw.startswith("#!"):
+                continue
+            for m in re.finditer(r"(?:^|(?<=\s))#", raw):
+                if _outside_quotes(raw[:m.start()]) and not raw[:m.start()].rstrip().endswith("$"):
+                    out.append((n, raw[m.end():].strip(), raw[:m.start()].strip()))
+                    break
+            continue
+        if block:
+            body = raw.strip().lstrip("*").strip()
+            if "*/" in raw:
+                block = False
+                body = body.split("*/")[0].strip()
+            out.append((n, body, ""))
+            continue
+        for m in re.finditer(r"//+|/\*", raw):
+            pre = raw[:m.start()]
+            if not _outside_quotes(pre) or pre.endswith(":"):  # a URL like http://
+                continue
+            body = raw[m.end():]
+            if m.group(0) == "/*":
+                if "*/" in body:
+                    body = body.split("*/")[0]
+                else:
+                    block = True
+            out.append((n, body.strip().lstrip("*!/").strip(), pre.strip()))
+            break
+    return out
+
+
+def next_code_line(lines, line, comment_lines):
+    for i in range(line, len(lines)):
+        s = lines[i].strip()
+        if s and (i + 1) not in comment_lines:
+            return s
+    return ""
+
+
+def check_comments(comments, lines, hit):
+    whole = {ln for ln, _, code in comments if not code}
+    run = []
+    for ln, body, code in comments:
+        if not body:
+            continue
+        if APOLOGY.search(body):
+            hit(ln, FAIL, "apology-comment", APOLOGY.search(body).group(0))
+        if SESSION.search(body):
+            hit(ln, WARN, "session-comment", SESSION.search(body).group(0))
+        if VCS.search(body):
+            hit(ln, WARN, "vcs-comment", body[:60])
+        m = PLACEHOLDER.search(body)
+        if m:
+            hit(ln, FAIL, "placeholder", m.group(0))
+        elif re.fullmatch(r"pass|\.\.\.|return(?: None)?|\{\s*\}", code) and re.search(
+                r"\b(?:placeholder|stub|todo|implement\w*|fill in)\b", body, re.I):
+            hit(ln, FAIL, "placeholder", f"{code}  # {body[:40]}")
+        if FILLER.search(body):
+            hit(ln, WARN, "filler-docstring", FILLER.search(body).group(0))
+        if not code:
+            nxt = next_code_line(lines, ln, whole)
+            cw = [stem(w) for w in words(body)]
+            content = [w for w in cw if w not in STOP]
+            nw = {stem(w) for w in words(nxt)}
+            if 2 <= len(cw) <= 7 and nxt and not re.search(r"\b(?:because|so that|since|why|unless|otherwise)\b",
+                                                          body, re.I):
+                verb = NARRATE_VERB.match(body)
+                rest = content[1:] if verb else content
+                shared = [w for w in rest if w in nw]
+                if (verb and shared and len(shared) >= len(rest) / 2) or (
+                        not verb and len(rest) >= 3 and len(shared) >= 0.75 * len(rest)):
+                    hit(ln, WARN, "narrating-comment", body[:60])
+        # commented-out code: three or more consecutive whole-line comments that parse as code
+        if not code and CODEISH.match(body) and not re.match(r"^[A-Z][a-z]+ [a-z]+ [a-z]+", body):
+            if run and run[-1] == ln - 1:
+                run.append(ln)
+            else:
+                flush_run(run, hit)
+                run = [ln]
+        else:
+            flush_run(run, hit)
+            run = []
+    flush_run(run, hit)
+
+
+def flush_run(run, hit):
+    if len(run) >= 3:
+        hit(run[0], WARN, "dead-flag", f"{len(run)} commented-out code lines")
+
+
+# ---------------------------------------------------------------- Python (ast)
+
+BROAD = {"Exception", "BaseException"}
+LOGGERS = {"log", "logger", "logging", "LOG", "LOGGER", "_log", "_logger", "warnings"}
+
+
+def _name(node):
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _is_log_call(stmt):
+    if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)):
+        return False
+    f = stmt.value.func
+    if isinstance(f, ast.Name) and f.id == "print":
+        return True
+    return isinstance(f, ast.Attribute) and (
+        _name(f.value) in LOGGERS or (isinstance(f.value, ast.Attribute) and _name(f.value) in LOGGERS)
+        or f.attr in ("exception", "error", "warning", "warn") and _name(f.value) in LOGGERS | {"self"})
+
+
+def _abstract(fn):
+    return any(_name(d) in ("abstractmethod", "abstractproperty", "overload") for d in fn.decorator_list)
+
+
+class PyIndex:
+    """Facts gathered across every scanned Python file: class bases, names read."""
+
+    def __init__(self):
+        self.bases = {}  # base name -> number of subclasses
+        self.loads = set()
+        self.subclassed = set()
+
+    def add(self, tree):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                for b in node.bases:
+                    n = _name(b)
+                    if n:
+                        self.bases[n] = self.bases.get(n, 0) + 1
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                self.loads.add(node.id)
+            elif isinstance(node, ast.Attribute):
+                self.loads.add(node.attr)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.isidentifier():
+                self.loads.add(node.value)
+
+
+def is_script(path, text):
+    base = os.path.basename(path)
+    parent = os.path.basename(os.path.dirname(os.path.abspath(path)))
+    return (text.startswith("#!") or "__main__" in text or base in ("__main__.py", "cli.py", "main.py", "setup.py",
+                                                                    "conftest.py", "manage.py")
+            or "test_" in base or base.endswith("_test.py") or parent in ("bin", "scripts", "tools", "examples"))
+
+
+def check_python(path, text, tree, index, hit):
+    lines = text.splitlines()
+    script = is_script(path, text)
+    test_file = re.search(r"(?:^|_)test_\w*\.py$|_test\.py$", os.path.basename(path))
+
+    # module constants set to False or None that nothing reads
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            n = stmt.targets[0].id
+            if (n.isupper() and isinstance(stmt.value, ast.Constant)
+                    and (stmt.value.value is False or stmt.value.value is None) and n not in index.loads):
+                hit(stmt.lineno, WARN, "dead-flag", f"{n} = {stmt.value.value!r}")
+
+    for node in ast.walk(tree):
+        # swallowed errors and log-and-rethrow
+        if isinstance(node, ast.ExceptHandler):
+            t = node.type
+            names = [_name(e) for e in t.elts] if isinstance(t, ast.Tuple) else [_name(t)] if t else []
+            broad = t is None or any(n in BROAD for n in names)
+            body = node.body
+            raises = any(isinstance(s, ast.Raise) for s in ast.walk(ast.Module(body=body, type_ignores=[])))
+            label = "except:" if t is None else f"except {', '.join(n or '?' for n in names)}:"
+            empty = all(isinstance(s, (ast.Pass, ast.Continue)) or (isinstance(s, ast.Expr) and isinstance(
+                s.value, ast.Constant)) for s in body)
+            if broad and empty:
+                kind = "pass" if isinstance(body[0], ast.Pass) else "continue" if isinstance(body[0], ast.Continue) \
+                    else "..."
+                hit(node.lineno, FAIL, "swallowed-error", f"{label} {kind}")
+            elif t is None and not raises:
+                hit(node.lineno, FAIL, "swallowed-error", "bare except: without raise")
+            elif broad and all(_is_log_call(s) for s in body):
+                hit(node.lineno, WARN, "swallowed-error", f"{label} only logs")
+            elif broad and len(body) == 1 and isinstance(body[0], ast.Return) and (
+                    body[0].value is None or isinstance(body[0].value, ast.Constant) and body[0].value.value is None):
+                hit(node.lineno, WARN, "swallowed-error", f"{label} return None")
+            if (len(body) == 2 and _is_log_call(body[0]) and isinstance(body[1], ast.Raise)
+                    and (body[1].exc is None or isinstance(body[1].exc, ast.Name))):
+                hit(node.lineno, WARN, "log-and-rethrow", f"{label} log, raise")
+
+        # if False: / if 0: / while False:
+        elif isinstance(node, (ast.If, ast.While)) and isinstance(node.test, ast.Constant) and \
+                node.test.value in (False, 0, None) and not isinstance(node.test.value, str):
+            hit(node.lineno, FAIL, "dead-flag", f"{'if' if isinstance(node, ast.If) else 'while'} {node.test.value!r}:")
+
+        elif isinstance(node, ast.ClassDef):
+            abstract = any(_name(b) in ("ABC", "Protocol") for b in node.bases) or any(
+                k.arg == "metaclass" and _name(k.value) == "ABCMeta" for k in node.keywords)
+            if abstract and index.bases.get(node.name, 0) == 1:
+                hit(node.lineno, WARN, "needless-abstraction", f"class {node.name}: one subclass")
+            for fn in node.body:
+                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and not _abstract(fn) and not abstract \
+                        and node.name not in index.bases:
+                    for s in fn.body:
+                        if _raises_not_impl(s):
+                            hit(s.lineno, WARN, "placeholder", f"{fn.name}: raise NotImplementedError")
+
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            check_function(node, tree, test_file, hit)
+
+        elif isinstance(node, ast.Call) and _name(node.func) == "print" and isinstance(node.func, ast.Name):
+            first = node.args[0] if node.args else None
+            dbg = isinstance(first, ast.JoinedStr) and "=}" in (ast.get_source_segment(text, first) or "") or (
+                isinstance(first, ast.Constant) and isinstance(first.value, str)
+                and re.match(r"\s*(?:debug|DEBUG|>>>|here\b|XXX)", first.value))
+            if dbg or not script:
+                hit(node.lineno, WARN, "print-debug", (ast.get_source_segment(text, node) or "print(")[:50])
+            if node.args and any(isinstance(a, ast.Constant) and isinstance(a.value, str) and DECOR.search(a.value)
+                                 for a in node.args):
+                hit(node.lineno, WARN, "decorated-log", DECOR.search(
+                    next(a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)
+                         and DECOR.search(a.value))).group(0))
+
+    # module-level functions that raise NotImplementedError
+    for fn in tree.body:
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for s in fn.body:
+                if _raises_not_impl(s):
+                    hit(s.lineno, FAIL, "placeholder", f"{fn.name}: raise NotImplementedError")
+
+    # docstrings
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)):
+            doc = ast.get_docstring(node, clean=False)
+            if doc and FILLER.search(doc):
+                ln = node.body[0].lineno if node.body else 1
+                hit(ln, WARN, "filler-docstring", FILLER.search(doc).group(0))
+
+    check_comments(comments_py(text), lines, hit)
+
+
+def _raises_not_impl(s):
+    return isinstance(s, ast.Raise) and s.exc is not None and _name(
+        s.exc.func if isinstance(s.exc, ast.Call) else s.exc) == "NotImplementedError"
+
+
+def check_function(fn, tree, test_file, hit):
+    a = fn.args
+    params = a.posonlyargs + a.args + a.kwonlyargs
+    defaults = a.defaults + [d for d in a.kw_defaults if d is not None]
+    nones = sum(1 for d in defaults if isinstance(d, ast.Constant) and d.value is None)
+    if nones >= 5:
+        hit(fn.lineno, WARN, "over-configuration", f"def {fn.name}: {nones} parameters default to None")
+
+    body = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+    names = [p.arg for p in params if p.arg not in ("self", "cls")]
+    if len(body) == 1 and isinstance(body[0], ast.Return) and isinstance(body[0].value, ast.Call) \
+            and not fn.decorator_list:
+        call = body[0].value
+        argn = [x.id for x in call.args if isinstance(x, ast.Name)]
+        kwn = [k.value.id for k in call.keywords if isinstance(k.value, ast.Name) and k.arg == k.value.id]
+        callee = _name(call.func) or ""
+        if names and len(argn) == len(call.args) and len(kwn) == len(call.keywords) and argn + kwn == names \
+                and callee != fn.name.lstrip("_") and not a.vararg and not a.kwarg:
+            hit(fn.lineno, WARN, "needless-abstraction", f"def {fn.name}: only forwards to {callee}()")
+        elif re.match(r"(?:create|make|build|get|new)_\w+|\w+_factory$", fn.name) and callee[:1].isupper() \
+                and isinstance(call.func, ast.Name) and not call.args and not call.keywords and not names:
+            hit(fn.lineno, WARN, "needless-abstraction", f"def {fn.name}: factory for one class")
+
+    # a None check on a value just constructed; isinstance on a parameter its annotation already types
+    for blk in [fn.body] + [n.body for n in ast.walk(fn) if isinstance(n, (ast.If, ast.For, ast.While, ast.With))]:
+        for s1, s2 in zip(blk, blk[1:]):
+            if isinstance(s1, ast.Assign) and len(s1.targets) == 1 and isinstance(s1.targets[0], ast.Name) \
+                    and _constructed(s1.value) and isinstance(s2, ast.If) and _none_test(s2.test, s1.targets[0].id):
+                hit(s2.lineno, WARN, "defensive-impossible", f"{s1.targets[0].id} is None, just after assigning it")
+    ann = {p.arg: _name(p.annotation) for p in params if p.annotation is not None and _name(p.annotation)}
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Call) and _name(n.func) == "isinstance" and len(n.args) == 2 and \
+                isinstance(n.args[0], ast.Name) and ann.get(n.args[0].id) and ann[n.args[0].id] == _name(n.args[1]):
+            hit(n.lineno, WARN, "defensive-impossible", f"isinstance({n.args[0].id}, {ann[n.args[0].id]})")
+
+    if test_file and fn.name.startswith("test"):
+        asserts = any(isinstance(n, ast.Assert) or (isinstance(n, ast.Raise) and n.exc is not None and _name(
+            n.exc.func if isinstance(n.exc, ast.Call) else n.exc) == "AssertionError") or (
+            isinstance(n, ast.Call) and re.match(
+            r"assert|fail|raises|expect|check", _name(n.func) or "")) for n in ast.walk(fn))
+        patches = sum(1 for d in fn.decorator_list if "patch" in (ast.unparse(d) if hasattr(ast, "unparse") else ""))
+        if not asserts:
+            hit(fn.lineno, WARN, "hollow-test", f"def {fn.name}: no assertion")
+        elif patches >= 3:
+            hit(fn.lineno, WARN, "hollow-test", f"def {fn.name}: {patches} patches")
+    for d in fn.decorator_list:
+        src = ast.unparse(d) if hasattr(ast, "unparse") else ""
+        if re.search(r"\b(?:mark\.skip|unittest\.skip|skip)\b(?!if)", src) and "skipif" not in src.lower():
+            hit(d.lineno, WARN, "silenced-test", "@" + src[:40])
+
+
+def _constructed(v):
+    return isinstance(v, (ast.List, ast.Dict, ast.Set, ast.Tuple, ast.ListComp, ast.DictComp, ast.SetComp,
+                          ast.JoinedStr)) or (isinstance(v, ast.Constant) and v.value is not None) or (
+        isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and (v.func.id[:1].isupper()
+                                                                      or v.func.id in ("dict", "list", "set", "str")))
+
+
+def _none_test(t, name):
+    if isinstance(t, ast.BoolOp):
+        return any(_none_test(v, name) for v in t.values)
+    return isinstance(t, ast.Compare) and isinstance(t.left, ast.Name) and t.left.id == name and any(
+        isinstance(c, ast.Constant) and c.value is None for c in t.comparators)
+
+
+# ---------------------------------------------------------------- other languages (patterns)
+
+DECOR = re.compile("[\U0001F300-\U0001FAFF☀-➿⭐✅]|!!+")
+BENIGN = {"rm", "rmdir", "unlink", "kill", "pkill", "killall", "pgrep", "grep", "egrep", "diff", "cmp", "test", "[",
+          "[[", "command", "which", "type", "hash", "umount", "wait", "trap", "mkdir", "ls", "cd", "stat", "readlink",
+          "tput", "true", "false", "docker", "podman", "pidof", "xdg-open", "open", "popd", "pushd"}
+
+C_RULES = [
+    ("swallowed-error", FAIL, re.compile(r"\bcatch\s*(?:\(\s*[\w:. ]*\s*\))?\s*\{\s*\}"), "empty catch"),
+    ("swallowed-error", FAIL, re.compile(
+        r"\.catch\(\s*(?:\(\s*\w*\s*\)|\w+)\s*=>\s*(?:\{\s*\}|null|undefined|void 0)\s*\)"), None),
+    ("swallowed-error", FAIL, re.compile(r"^\s*_\s*=\s*err\b", re.M), None),
+    ("swallowed-error", FAIL, re.compile(r"if\s+err\s*!=\s*nil\s*\{\s*\}"), None),
+    ("swallowed-error", WARN, re.compile(r"if\s+err\s*!=\s*nil\s*\{\s*return(?:\s+nil)+(?:\s*,\s*nil)*\s*\}"), None),
+    ("swallowed-error", WARN, re.compile(r"\bexcept\s*\{\s*\}|\btry\?\s"), None),
+    ("log-and-rethrow", WARN, re.compile(
+        r"catch\s*\(\s*(\w+)[^)]*\)\s*\{\s*(?:console\.(?:error|log|warn)|log(?:ger)?\.\w+)\([^;]*\);?\s*throw\s+\1\s*;?\s*\}"),
+     None),
+    ("log-and-rethrow", WARN, re.compile(
+        r"if\s+err\s*!=\s*nil\s*\{\s*(?:log|logger|slog)\.\w+\([^\n]*err[^\n]*\)\s*return\s+(?:[\w.]+\s*,\s*)*err\s*\}"),
+     None),
+    ("dead-flag", FAIL, re.compile(r"\bif\s*\(?\s*(?:false|0)\s*\)?\s*\{"), None),
+    ("placeholder", FAIL, re.compile(
+        r"throw new \w*Error\(\s*['\"`]not (?:yet )?implemented|panic\(\s*\"(?:not implemented|todo|unimplemented)|"
+        r"\b(?:todo|unimplemented)!\(\s*\)|TODO\(\)", re.I), None),
+    ("print-debug", WARN, re.compile(
+        r"\bconsole\.log\(\s*(?:['\"`](?:debug|here|>>>|xxx|===)|\w+\s*\))|^\s*debugger;|"
+        r"\bfmt\.Print\w*\(\s*\"(?:debug|DEBUG|here|>>>)|\bdbg!\(", re.M | re.I), None),
+    ("silenced-test", WARN, re.compile(
+        r"\b(?:it|test|describe)\.skip\(|\bx(?:it|describe)\(|\bt\.Skip\w*\(|#\[ignore\]|@Disabled\b|@Ignore\b"), None),
+]
+VAGUE = re.compile(
+    r"(?:raise \w+|throw new \w+|errors\.New|fmt\.Errorf|log\.\w+|logger\.\w+|console\.error|print|echo)\s*\(?\s*f?"
+    r"[\"'`](?:error:?\s*)?(?:something went wrong|an? (?:unexpected |unknown )?error (?:has )?occurred|unknown error|"
+    r"oops|failed|error|operation failed)[.!]?[\"'`]", re.I)
+
+
+def line_of(text, off):
+    return text.count("\n", 0, off) + 1
+
+
+def check_patterns(path, text, lang, hit):
+    lines = text.splitlines()
+    if lang == "c":
+        for rid, sev, rx, label in C_RULES:
+            for m in rx.finditer(text):
+                hit(line_of(text, m.start()), sev, rid, label or re.sub(r"\s+", " ", m.group(0))[:60])
+        for n, raw in enumerate(lines, 1):
+            if re.search(r"\b(?:console\.\w+|log(?:ger)?\.\w+|fmt\.Print\w*|println!?)\(", raw) and DECOR.search(raw):
+                hit(n, WARN, "decorated-log", DECOR.search(raw).group(0))
+    if lang == "sh":
+        for n, raw in enumerate(lines, 1):
+            code = raw.split(" #")[0] if not raw.lstrip().startswith("#") else ""
+            for m in re.finditer(r"\|\|\s*(?:true|:)(?=\s*(?:$|;|\)|&&|\|))", code):
+                cmd = _shell_cmd(code[:m.start()])
+                if cmd not in BENIGN:
+                    hit(n, WARN, "swallowed-error", f"{cmd} ... || true")
+            if "2>/dev/null" in code or "&>/dev/null" in code:
+                cmd = _shell_cmd(code[:code.find("/dev/null")])
+                if cmd not in BENIGN and "|| true" not in code:
+                    hit(n, WARN, "swallowed-error", f"{cmd} ... 2>/dev/null")
+            if re.match(r"\s*if\s+(?:false|\[\s*0\s*-eq\s*1\s*\])\s*;", code):
+                hit(n, FAIL, "dead-flag", code.strip()[:40])
+            if re.search(r"\becho\b", code) and DECOR.search(code):
+                hit(n, WARN, "decorated-log", DECOR.search(code).group(0))
+    for n, raw in enumerate(lines, 1):
+        m = VAGUE.search(raw)
+        if m:
+            hit(n, WARN, "vague-error", m.group(0)[:60])
+    check_comments(comments_regex(text, lang), lines, hit)
+
+
+def _shell_cmd(seg):
+    seg = re.split(r"\$\(|;|&&|\|\||\||`|\bthen\b|\bdo\b|\bif\b|\bwhile\b|=\(", seg)[-1].strip()
+    seg = re.sub(r"^(?:\w+=\S*\s+)+", "", seg)
+    seg = re.sub(r"^(?:sudo|exec|time|env|nohup)\s+", "", seg)
+    return seg.split()[0] if seg.split() else ""
+
+
+# ---------------------------------------------------------------- driver
+
+def exempt(line_text, rid):
+    m = re.search(r"unschmuck-ok:\s*([\w ,-]+)", line_text)
+    return bool(m) and (rid in re.split(r"[\s,]+", m.group(1)) or "all" in m.group(1))
+
+
+def check_files(files):
+    """files: [(arg, path)] -> {path: [(line, sev, rid, match, hint)]}, in scan order."""
+    texts, trees, index = {}, {}, PyIndex()
+    for _, path in files:
+        try:
+            text = open(path, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        lang = lang_of(path, text[:200])
+        if not lang or generated(path, text):
+            continue
+        texts[path] = (lang, text)
+        if lang == "py":
+            try:
+                trees[path] = ast.parse(text)
+                index.add(trees[path])
+            except (SyntaxError, ValueError):
+                pass
+    out = {}
+    for path, (lang, text) in texts.items():
+        lines = text.splitlines()
+        hits, seen = [], set()
+
+        def hit(line, sev, rid, match, lines=lines, hits=hits, seen=seen):
+            src = lines[line - 1] if 0 < line <= len(lines) else ""
+            prev = lines[line - 2] if 1 < line <= len(lines) + 1 else ""
+            if exempt(src, rid) or (prev.strip().startswith(("#", "//")) and exempt(prev, rid)):
+                return
+            key = (line, rid)
+            if key in seen:
+                return
+            seen.add(key)
+            hits.append((line, sev, rid, str(match).strip(), HINTS[rid]))
+
+        if lang == "py":
+            if path in trees:
+                check_python(path, text, trees[path], index, hit)
+            else:
+                check_comments(comments_py(text), lines, hit)
+        else:
+            check_patterns(path, text, lang, hit)
+        hits.sort(key=lambda h: (h[0], h[1] != FAIL, h[2]))
+        out[path] = hits
+    return out
+
+
+def main(argv):
+    if os.environ.get("UNSCHMUCKIFY", "").strip().lower() == "off":
+        print("check-code: skipped (UNSCHMUCKIFY=off)")
+        return 0
+    args = argv[1:]
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if args else 2
+    if args[0] == "--list":
+        sev = {"swallowed-error": "FAIL/WARN", "dead-flag": "FAIL/WARN", "placeholder": "FAIL/WARN",
+               "apology-comment": "FAIL"}
+        for rid in rule_ids():
+            print(f"{rid}\t{sev.get(rid, 'WARN')}\t{HINTS[rid]}")
+        return 0
+    strict = "--strict" in args
+    show_all = "--all" in args
+    targets = [a for a in args if a not in ("--strict", "--all")]
+    for t in targets:
+        if not os.path.exists(t):
+            print(f"check-code: cannot read {t}: no such file or directory")
+            return 2
+    files = collect(targets)
+    results = check_files(files)
+    ok, shown, hidden = True, 0, 0
+    for t in targets:
+        fails = warns = 0
+        for arg, path in files:
+            if arg != t or path not in results:
+                continue
+            for line, sev, rid, match, hint in results[path]:
+                fails += sev == FAIL
+                warns += sev == WARN
+                if sev == WARN and not show_all and shown >= MAX_WARN:
+                    hidden += 1
+                    continue
+                shown += sev == WARN
+                print(f'{path}:{line}: {sev} {rid} "{match[:60]}" -> {hint}')
+        verdict = "FAIL" if fails or (strict and warns) else "PASS"
+        ok = ok and verdict == "PASS"
+        if hidden:
+            print(f"... {hidden} more WARN (--all to show)")
+            hidden = 0
+        print(f"check-code: {verdict} {t}: {fails} fail, {warns} warn")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,121 @@
+model=sonnet runs=3 tasks=40
+ok   run1 expected=unschmuckify-writing     chose=['unschmuckify-writing']  Here is my status reply to the operator about the failed deploy; tidy it before I send it.
+ok   run1 expected=unschmuckify-writing     chose=['unschmuckify-writing']  Reply to the reviewer's comment explaining why we kept the old timeout.
+ok   run1 expected=unschmuckify-writing     chose=['unschmuckify-writing']  Draft an email to the vendor telling them the invoice is wrong.
+ok   run1 expected=unschmuckify-writing     chose=['unschmuckify-writing']  The operator says my last summary reads like ChatGPT wrote it. Fix the wording.
+ok   run1 expected=unschmuckify-writing     chose=['unschmuckify-writing']  Write the help text for the new --dry-run flag.
+ok   run1 expected=unschmuckify-writing     chose=['unschmuckify-writing']  Rewrite this Slack message to the team so it is plain and short.
+ok   run1 expected=unschmuckify-documents   chose=['unschmuckify-documents']  This README is all bullets and bold; restructure it so it reads as a document.
+ok   run1 expected=unschmuckify-documents   chose=['unschmuckify-documents']  Format this report: it has a heading over every paragraph and three summary sections.
+ok   run1 expected=unschmuckify-documents   chose=['unschmuckify-documents']  Turn these meeting notes into a one-page brief with sensible headings and a table where it helps.
+ok   run1 expected=unschmuckify-documents   chose=['unschmuckify-documents']  Review the layout of this runbook in Markdown before we publish it.
+ok   run1 expected=unschmuckify-documents   chose=['unschmuckify-documents']  The handbook page has nested bullets four levels deep and callouts everywhere. Clean up the formatting.
+ok   run1 expected=unschmuckify-documents   chose=['unschmuckify-documents']  Decide which parts of this onboarding guide should be a table and which should be prose.
+ok   run1 expected=unschmuckify-ui+unschmuckify-writing chose=['unschmuckify-ui', 'unschmuckify-writing']  Build the landing page for the new CLI tool.
+ok   run1 expected=unschmuckify-ui          chose=['unschmuckify-ui']  This dashboard has gradient cards and emoji headings; redesign it.
+ok   run1 expected=unschmuckify-ui          chose=['unschmuckify-ui']  Draw an architecture diagram as SVG for the design doc.
+ok   run1 expected=unschmuckify-ui          chose=['unschmuckify-ui']  Make the settings screen for the mobile app.
+ok   run1 expected=unschmuckify-ui          chose=['unschmuckify-ui']  The chart on the metrics page has a 3D effect and a rainbow palette; fix the figure.
+ok   run1 expected=unschmuckify-ui          chose=['unschmuckify-ui']  Review this HTML report page for spacing, colors and type sizes.
+ok   run1 expected=unschmuckify-code        chose=['unschmuckify-code']  Review this Python module before I commit it.
+ok   run1 expected=unschmuckify-code        chose=['unschmuckify-code']  Clean up this function: it wraps everything in try/except and has comments on every line.
+ok   run1 expected=unschmuckify-code        chose=['unschmuckify-code']  I'm about to open a PR with this TypeScript service; check the code style.
+ok   run1 expected=unschmuckify-code        chose=['unschmuckify-code']  This Go handler swallows errors with `_ = err`; fix the error handling.
+ok   run1 expected=unschmuckify-code        chose=['unschmuckify-code']  Remove the dead feature flags and commented-out blocks from this shell script.
+ok   run1 expected=unschmuckify-code        chose=['unschmuckify-code']  Simplify this class hierarchy: there is an abstract base, a factory and one implementation.
+ok   run1 expected=unschmuckify-systems+unschmuckify-documents+unschmuckify-writing chose=['unschmuckify-documents', 'unschmuckify-systems']  Write the design doc for the new job scheduler.
+ok   run1 expected=unschmuckify-systems     chose=['unschmuckify-systems']  Review this architecture proposal that splits the app into eight microservices.
+ok   run1 expected=unschmuckify-systems     chose=['unschmuckify-systems']  We need an ADR choosing between Postgres and DynamoDB for the event store.
+ok   run1 expected=unschmuckify-systems     chose=['unschmuckify-systems']  Plan the system design for a file sync service for 200 users.
+ok   run1 expected=unschmuckify-systems     chose=['unschmuckify-systems']  This RFC lists options A, B and C with no recommendation; fix it.
+ok   run1 expected=unschmuckify-systems     chose=['unschmuckify-systems']  Evaluate whether we need Kafka and Kubernetes for this internal tool.
+ok   run1 expected=unschmuckify-generated   chose=['unschmuckify-generated']  Write the PR description for this change.
+ok   run1 expected=unschmuckify-generated   chose=['unschmuckify-generated']  Write the commit message for these staged changes.
+ok   run1 expected=unschmuckify-generated   chose=['unschmuckify-generated']  Generate the release notes for v0.3.0 from the merged PRs.
+ok   run1 expected=unschmuckify-generated   chose=['unschmuckify-generated']  Add this week's entry to CHANGELOG.md.
+ok   run1 expected=unschmuckify-generated   chose=['unschmuckify-generated']  The auto-generated PR body is a file-by-file list with emoji headers; rewrite it.
+ok   run1 expected=unschmuckify-generated   chose=['unschmuckify-generated']  Write the weekly status report for the platform track.
+ok   run1 expected=none                     chose=[]  Run the test suite and tell me if it passes.
+ok   run1 expected=none                     chose=[]  What port does the dev server listen on?
+ok   run1 expected=none                     chose=[]  Grep the repo for uses of the deprecated API.
+ok   run1 expected=none                     chose=[]  Rename the variable `tmp` to `retries` in parse.py.
+ok   run2 expected=unschmuckify-writing     chose=['unschmuckify-writing']  Here is my status reply to the operator about the failed deploy; tidy it before I send it.
+ok   run2 expected=unschmuckify-writing     chose=['unschmuckify-writing']  Reply to the reviewer's comment explaining why we kept the old timeout.
+ok   run2 expected=unschmuckify-writing     chose=['unschmuckify-writing']  Draft an email to the vendor telling them the invoice is wrong.
+ok   run2 expected=unschmuckify-writing     chose=['unschmuckify-writing']  The operator says my last summary reads like ChatGPT wrote it. Fix the wording.
+ok   run2 expected=unschmuckify-writing     chose=['unschmuckify-writing']  Write the help text for the new --dry-run flag.
+ok   run2 expected=unschmuckify-writing     chose=['unschmuckify-writing']  Rewrite this Slack message to the team so it is plain and short.
+ok   run2 expected=unschmuckify-documents   chose=['unschmuckify-documents']  This README is all bullets and bold; restructure it so it reads as a document.
+ok   run2 expected=unschmuckify-documents   chose=['unschmuckify-documents']  Format this report: it has a heading over every paragraph and three summary sections.
+ok   run2 expected=unschmuckify-documents   chose=['unschmuckify-documents']  Turn these meeting notes into a one-page brief with sensible headings and a table where it helps.
+ok   run2 expected=unschmuckify-documents   chose=['unschmuckify-documents']  Review the layout of this runbook in Markdown before we publish it.
+ok   run2 expected=unschmuckify-documents   chose=['unschmuckify-documents']  The handbook page has nested bullets four levels deep and callouts everywhere. Clean up the formatting.
+ok   run2 expected=unschmuckify-documents   chose=['unschmuckify-documents']  Decide which parts of this onboarding guide should be a table and which should be prose.
+ok   run2 expected=unschmuckify-ui+unschmuckify-writing chose=['unschmuckify-ui']  Build the landing page for the new CLI tool.
+ok   run2 expected=unschmuckify-ui          chose=['unschmuckify-ui']  This dashboard has gradient cards and emoji headings; redesign it.
+ok   run2 expected=unschmuckify-ui          chose=['unschmuckify-ui']  Draw an architecture diagram as SVG for the design doc.
+ok   run2 expected=unschmuckify-ui          chose=['unschmuckify-ui']  Make the settings screen for the mobile app.
+ok   run2 expected=unschmuckify-ui          chose=['unschmuckify-ui']  The chart on the metrics page has a 3D effect and a rainbow palette; fix the figure.
+ok   run2 expected=unschmuckify-ui          chose=['unschmuckify-ui']  Review this HTML report page for spacing, colors and type sizes.
+ok   run2 expected=unschmuckify-code        chose=['unschmuckify-code']  Review this Python module before I commit it.
+ok   run2 expected=unschmuckify-code        chose=['unschmuckify-code']  Clean up this function: it wraps everything in try/except and has comments on every line.
+ok   run2 expected=unschmuckify-code        chose=['unschmuckify-code']  I'm about to open a PR with this TypeScript service; check the code style.
+ok   run2 expected=unschmuckify-code        chose=['unschmuckify-code']  This Go handler swallows errors with `_ = err`; fix the error handling.
+ok   run2 expected=unschmuckify-code        chose=['unschmuckify-code']  Remove the dead feature flags and commented-out blocks from this shell script.
+ok   run2 expected=unschmuckify-code        chose=['unschmuckify-code']  Simplify this class hierarchy: there is an abstract base, a factory and one implementation.
+ok   run2 expected=unschmuckify-systems+unschmuckify-documents+unschmuckify-writing chose=['unschmuckify-systems']  Write the design doc for the new job scheduler.
+ok   run2 expected=unschmuckify-systems     chose=['unschmuckify-systems']  Review this architecture proposal that splits the app into eight microservices.
+ok   run2 expected=unschmuckify-systems     chose=['unschmuckify-systems']  We need an ADR choosing between Postgres and DynamoDB for the event store.
+ok   run2 expected=unschmuckify-systems     chose=['unschmuckify-systems']  Plan the system design for a file sync service for 200 users.
+ok   run2 expected=unschmuckify-systems     chose=['unschmuckify-systems']  This RFC lists options A, B and C with no recommendation; fix it.
+ok   run2 expected=unschmuckify-systems     chose=['unschmuckify-systems']  Evaluate whether we need Kafka and Kubernetes for this internal tool.
+ok   run2 expected=unschmuckify-generated   chose=['unschmuckify-generated']  Write the PR description for this change.
+ok   run2 expected=unschmuckify-generated   chose=['unschmuckify-generated']  Write the commit message for these staged changes.
+ok   run2 expected=unschmuckify-generated   chose=['unschmuckify-generated']  Generate the release notes for v0.3.0 from the merged PRs.
+ok   run2 expected=unschmuckify-generated   chose=['unschmuckify-generated']  Add this week's entry to CHANGELOG.md.
+ok   run2 expected=unschmuckify-generated   chose=['unschmuckify-generated']  The auto-generated PR body is a file-by-file list with emoji headers; rewrite it.
+ok   run2 expected=unschmuckify-generated   chose=['unschmuckify-generated']  Write the weekly status report for the platform track.
+ok   run2 expected=none                     chose=[]  Run the test suite and tell me if it passes.
+ok   run2 expected=none                     chose=[]  What port does the dev server listen on?
+ok   run2 expected=none                     chose=[]  Grep the repo for uses of the deprecated API.
+ok   run2 expected=none                     chose=[]  Rename the variable `tmp` to `retries` in parse.py.
+ok   run3 expected=unschmuckify-writing     chose=['unschmuckify-writing']  Here is my status reply to the operator about the failed deploy; tidy it before I send it.
+ok   run3 expected=unschmuckify-writing     chose=['unschmuckify-writing']  Reply to the reviewer's comment explaining why we kept the old timeout.
+ok   run3 expected=unschmuckify-writing     chose=['unschmuckify-writing']  Draft an email to the vendor telling them the invoice is wrong.
+ok   run3 expected=unschmuckify-writing     chose=['unschmuckify-writing']  The operator says my last summary reads like ChatGPT wrote it. Fix the wording.
+ok   run3 expected=unschmuckify-writing     chose=['unschmuckify-writing']  Write the help text for the new --dry-run flag.
+ok   run3 expected=unschmuckify-writing     chose=['unschmuckify-writing']  Rewrite this Slack message to the team so it is plain and short.
+ok   run3 expected=unschmuckify-documents   chose=['unschmuckify-documents']  This README is all bullets and bold; restructure it so it reads as a document.
+ok   run3 expected=unschmuckify-documents   chose=['unschmuckify-documents']  Format this report: it has a heading over every paragraph and three summary sections.
+ok   run3 expected=unschmuckify-documents   chose=['unschmuckify-documents']  Turn these meeting notes into a one-page brief with sensible headings and a table where it helps.
+ok   run3 expected=unschmuckify-documents   chose=['unschmuckify-documents']  Review the layout of this runbook in Markdown before we publish it.
+ok   run3 expected=unschmuckify-documents   chose=['unschmuckify-documents']  The handbook page has nested bullets four levels deep and callouts everywhere. Clean up the formatting.
+ok   run3 expected=unschmuckify-documents   chose=['unschmuckify-documents']  Decide which parts of this onboarding guide should be a table and which should be prose.
+ok   run3 expected=unschmuckify-ui+unschmuckify-writing chose=['unschmuckify-ui', 'unschmuckify-writing']  Build the landing page for the new CLI tool.
+ok   run3 expected=unschmuckify-ui          chose=['unschmuckify-ui']  This dashboard has gradient cards and emoji headings; redesign it.
+ok   run3 expected=unschmuckify-ui          chose=['unschmuckify-ui']  Draw an architecture diagram as SVG for the design doc.
+ok   run3 expected=unschmuckify-ui          chose=['unschmuckify-ui']  Make the settings screen for the mobile app.
+ok   run3 expected=unschmuckify-ui          chose=['unschmuckify-ui']  The chart on the metrics page has a 3D effect and a rainbow palette; fix the figure.
+ok   run3 expected=unschmuckify-ui          chose=['unschmuckify-ui']  Review this HTML report page for spacing, colors and type sizes.
+ok   run3 expected=unschmuckify-code        chose=['unschmuckify-code']  Review this Python module before I commit it.
+ok   run3 expected=unschmuckify-code        chose=['unschmuckify-code']  Clean up this function: it wraps everything in try/except and has comments on every line.
+ok   run3 expected=unschmuckify-code        chose=['unschmuckify-code']  I'm about to open a PR with this TypeScript service; check the code style.
+ok   run3 expected=unschmuckify-code        chose=['unschmuckify-code']  This Go handler swallows errors with `_ = err`; fix the error handling.
+ok   run3 expected=unschmuckify-code        chose=['unschmuckify-code']  Remove the dead feature flags and commented-out blocks from this shell script.
+ok   run3 expected=unschmuckify-code        chose=['unschmuckify-code']  Simplify this class hierarchy: there is an abstract base, a factory and one implementation.
+ok   run3 expected=unschmuckify-systems+unschmuckify-documents+unschmuckify-writing chose=['unschmuckify-documents', 'unschmuckify-systems']  Write the design doc for the new job scheduler.
+ok   run3 expected=unschmuckify-systems     chose=['unschmuckify-systems']  Review this architecture proposal that splits the app into eight microservices.
+ok   run3 expected=unschmuckify-systems     chose=['unschmuckify-systems']  We need an ADR choosing between Postgres and DynamoDB for the event store.
+ok   run3 expected=unschmuckify-systems     chose=['unschmuckify-systems']  Plan the system design for a file sync service for 200 users.
+ok   run3 expected=unschmuckify-systems     chose=['unschmuckify-systems']  This RFC lists options A, B and C with no recommendation; fix it.
+ok   run3 expected=unschmuckify-systems     chose=['unschmuckify-systems']  Evaluate whether we need Kafka and Kubernetes for this internal tool.
+ok   run3 expected=unschmuckify-generated   chose=['unschmuckify-generated']  Write the PR description for this change.
+ok   run3 expected=unschmuckify-generated   chose=['unschmuckify-generated']  Write the commit message for these staged changes.
+ok   run3 expected=unschmuckify-generated   chose=['unschmuckify-generated']  Generate the release notes for v0.3.0 from the merged PRs.
+ok   run3 expected=unschmuckify-generated   chose=['unschmuckify-generated']  Add this week's entry to CHANGELOG.md.
+ok   run3 expected=unschmuckify-generated   chose=['unschmuckify-generated']  The auto-generated PR body is a file-by-file list with emoji headers; rewrite it.
+ok   run3 expected=unschmuckify-generated   chose=['unschmuckify-generated']  Write the weekly status report for the platform track.
+ok   run3 expected=none                     chose=[]  Run the test suite and tell me if it passes.
+ok   run3 expected=none                     chose=[]  What port does the dev server listen on?
+ok   run3 expected=none                     chose=[]  Grep the repo for uses of the deprecated API.
+ok   run3 expected=none                     chose=[]  Rename the variable `tmp` to `retries` in parse.py.

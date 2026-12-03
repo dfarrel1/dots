@@ -1,0 +1,1 @@
+Session temp dirs were never removed, so they filled the disk. Adds `bin/scratch-sweep` and a hook that sweeps finished sessions at start (idle 12 h), warns a session when disk is low or its own dir is large (once per 15 min), and removes the session's own dir at end. Closeout now reports temp space and treats over 1 GB left behind as Not clean. 11 hermetic tests pass.

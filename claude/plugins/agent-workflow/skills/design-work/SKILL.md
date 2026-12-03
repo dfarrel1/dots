@@ -75,7 +75,7 @@ into a spec or writer brief.
 
 Test each sentence: **does it add information, or does it add tone?** Cut the tone.
 
-The full catalog of these habits for every kind of deliverable (documents, messages, PR text, figures, UI copy, terminal output), with a checker that blocks text containing them (`scripts/check`), is the `unschmuckify` skill.
+The full catalogs of these habits, one subskill per kind of work with a checker each (writing, documents, UI and figures, code, systems design, generated PR and changelog text), are the `unschmuckify` skills.
 
 ---
 

@@ -1,0 +1,8 @@
+<!doctype html>
+<html><body>
+<h1>Cache rollout</h1>
+<p>The <strong>cache</strong> sits in front of the <strong>orders database</strong> and cuts <strong>read latency</strong>
+for the <strong>checkout page</strong>. It keeps <b>hot rows</b> in <b>memory</b> for <b>five minutes</b> and falls back
+to the <b>database</b> on a <b>miss</b>. The <b>platform team</b> owns it, and the <b>on-call engineer</b> gets paged
+when the <b>hit rate</b> drops below <b>80%</b>.</p>
+</body></html>

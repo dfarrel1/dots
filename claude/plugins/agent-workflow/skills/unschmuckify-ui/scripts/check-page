@@ -1,0 +1,638 @@
+#!/usr/bin/env python3
+"""Check an HTML page or SVG figure for the UI and illustration habits in references/ui.md and
+references/illustrations.md. Static: it reads the markup and CSS, renders nothing, calls no network or model.
+
+Usage:
+  check-page FILE [FILE ...]   .html, .htm or .svg
+  check-page --strict FILE     treat warnings as failures too
+  check-page --all FILE        print every WARN (default: the first 10 per file, then a count)
+  check-page --prose FILE      also run the prose checker on the same files
+  check-page --list            print every rule: id, severity, threshold, fix hint
+
+Each hit prints  path:line: SEVERITY rule-id "matched text" -> fix hint   (match cut to 60 characters)
+then           check-page: PASS|FAIL path: N fail, M warn
+Exit status: 0 when nothing FAILs (with --strict: nothing at all), 1 when something does, 2 on a usage error.
+
+UNSCHMUCKIFY=off skips the check: one line is printed and the exit status is 0. Any other value runs it.
+
+Exemptions: the marker  unschmuck-ok: <rule-id>  (or "all") exempts that rule
+  - on the same line, in an HTML comment or a CSS /* comment */;
+  - in a comment just before an element, for that element and everything inside it;
+  - in an element's class (class="card unschmuck-ok-card-soup") or any attribute, for that element and inside it;
+  - for a whole-page count (gradients, spacing, sizes, colors, shadows, fills), anywhere in the file.
+
+How this relates to the visualization skill's figlint.mjs: figlint renders the page in Chrome and checks what a
+reader would see (overlap measured from real glyph boxes, contrast, clipping, print size). check-page reads the
+source and checks for decoration habits (gradients, emoji, card nesting, invented numbers, too many sizes and
+colors). Its SVG overlap and tiny-text checks are estimates; for a figure, figlint's measurements win.
+"""
+import html.parser
+import math
+import os
+import re
+import sys
+
+FAIL, WARN = "FAIL", "WARN"
+WARN_CAP = 10
+
+# id, severity, threshold (as printed by --list), fix hint. Every id has a "### <id>" entry in
+# references/ui.md or references/illustrations.md; tests/test_check_page.py enforces that.
+RULES = [
+    ("gradient-soup", "WARN/FAIL", "WARN above 3 gradients (CSS linear/radial/conic, SVG gradients); "
+     "FAIL on gradient text (background-clip:text)",
+     "use flat fills; keep at most one gradient, and only where it encodes a value"),
+    ("emoji-icons", "FAIL/WARN", "FAIL on emoji in h1-h6, button, summary or role=button; "
+     "WARN on emoji used as an icon (a list item that starts with one, an element holding only emoji)",
+     "use words; if an icon is needed, use one icon set with a text label"),
+    ("card-soup", "WARN/FAIL", "WARN above 12 elements whose class is card, tile or panel (or x-card, card--x); "
+     "FAIL on a card inside a card",
+     "use a table, a list or plain sections; one level of container at most"),
+    ("inconsistent-spacing", "WARN/FAIL", "distinct margin, padding and gap lengths (px, rem, em; 0 ignored): "
+     "WARN above 8, FAIL above 14",
+     "pick a spacing scale (for example 4, 8, 16, 24, 32 px) and use only those values"),
+    ("too-many-type-sizes", "WARN", "WARN above 6 distinct font sizes",
+     "use a type scale of 4 to 6 sizes: body, small, and two or three heading sizes"),
+    ("too-many-colors", "WARN", "WARN above 12 distinct hex, rgb() or hsl() colors",
+     "define a few color roles (text, muted, surface, border, one accent, status) and use only those"),
+    ("tiny-text", "FAIL", "FAIL on an HTML font size below 12px (rem and em counted at 16px, pt at 4/3 px)",
+     "body text 16px, small text no smaller than 12px"),
+    ("heavy-shadow", "WARN", "WARN on a box-shadow blur of 20px or more, or more than 4 distinct box-shadows",
+     "use a border or a single small shadow (blur under 8px), or none"),
+    ("placeholder-copy", "FAIL", "FAIL on Lorem ipsum, John Doe, Jane Doe, Acme, example@ in text or attributes "
+     "(code and pre excepted)",
+     "use the real content, or a label that says what goes there"),
+    ("fake-dashboard", "WARN", "WARN on a change like +12% or an arrow and a percent with no period, baseline "
+     "or source word nearby",
+     "say compared with what and over which period, and where the number comes from; or remove it"),
+    ("svg-tiny-text", "WARN", "WARN on SVG text below 11 user units (attribute, style, inherited or class rule)",
+     "11 units is the floor at 1:1 scale; check the rendered size with figlint"),
+    ("label-collision", "WARN", "WARN when two SVG text boxes overlap, estimated as 0.55 em per character",
+     "move one label or shorten it; confirm with figlint, which measures real glyphs"),
+    ("diagram-effects", "WARN", "WARN on a gradient fill or a drop-shadow or blur filter on an SVG shape",
+     "flat fill and a 1px stroke; depth carries no information in a diagram"),
+    ("rainbow-palette", "WARN", "WARN above 8 distinct SVG fill colors",
+     "use grey plus one or two colors that carry a stated meaning"),
+    ("unlabeled-arrow", "WARN", "WARN on a line or path with marker-end and no text within 60 units of its midpoint",
+     "label the arrow with what flows or what happens: 'HTTPS request', 'writes rows'"),
+]
+SEV = {r[0]: r[1] for r in RULES}
+HINT = {r[0]: r[3] for r in RULES}
+
+EMOJI = re.compile("[\U0001F000-\U0001FAFF☀-☄☇-✒✔✖✘-➿"
+                   "⭐⭕⬛⬜⏩-⏺⌚⌛‼⁉️]")
+GRADIENT = re.compile(r"(?:repeating-)?(?:linear|radial|conic)-gradient\(", re.I)
+COLOR = re.compile(r"#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\([^)]*\)", re.I)
+LENGTH = re.compile(r"(?<![\w.#-])(-?\d*\.?\d+)(px|rem|em|pt)\b", re.I)
+KPI = re.compile(r"(?<![\w.%])(?:[+−–-]|[↑↓▲▼↗↘]\s?)\d{1,3}(?:[.,]\d+)?\s?%")
+CONTEXT = re.compile(r"\b(?:vs\.?|versus|since|from|compared|than|last|previous|prior|baseline|source|"
+                     r"week|weekly|month|monthly|quarter|quarterly|year|yearly|annual|yoy|mom|wow|q[1-4]|"
+                     r"(?:19|20)\d\d|day|daily|hour|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*", re.I)
+PLACEHOLDER = re.compile(r"lorem ipsum|\bjohn doe\b|\bjane doe\b|\bacme\b|\bexample@", re.I)
+MARKER = re.compile(r"unschmuck-ok[:\-]\s*([\w ,-]+)")
+CARD_TOKEN = re.compile(r"^(?:[a-z0-9]+-)?(?:card|tile|panel)(?:--[\w-]+)?$", re.I)
+
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+AUTOCLOSE = {"li", "p", "td", "th", "tr", "dt", "dd", "option"}
+NOTEXT = {"script", "style", "code", "pre", "kbd", "samp"}
+SHAPES = {"rect", "path", "polygon", "polyline", "circle", "ellipse", "line"}
+SVG_ONLY = {"svg", "g", "text", "tspan", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+            "marker", "defs", "lineargradient", "radialgradient", "stop", "filter", "use", "symbol"}
+
+
+def marker_ids(s):
+    out = set()
+    for m in MARKER.finditer(s or ""):
+        out |= {t for t in re.split(r"[\s,]+", m.group(1)) if t}
+        # class form: unschmuck-ok-card-soup
+    for m in re.finditer(r"unschmuck-ok-([a-z][\w-]*)", s or ""):
+        out.add(m.group(1))
+    return out
+
+
+class Node:
+    __slots__ = ("tag", "attrs", "line", "parent", "children", "text", "exempt", "svg")
+
+    def __init__(self, tag, attrs, line, parent):
+        self.tag, self.attrs, self.line, self.parent = tag, attrs, line, parent
+        self.children, self.text = [], []
+        self.exempt = set(parent.exempt) if parent else set()
+        self.svg = tag == "svg" or bool(parent and parent.svg)
+
+    def full_text(self):
+        parts = list(self.text)
+        for c in self.children:
+            if c.tag not in NOTEXT:
+                parts.append(c.full_text())
+        return " ".join(p for p in parts if p).strip()
+
+    def classes(self):
+        return (self.attrs.get("class") or "").split()
+
+    def ancestors(self):
+        p = self.parent
+        while p:
+            yield p
+            p = p.parent
+
+
+class Parser(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.root = Node("#root", {}, 1, None)
+        self.stack = [self.root]
+        self.nodes = []
+        self.css = []          # (start line, text, in_svg)
+        self.pending = set()   # marker ids from a comment, for the next element
+        self.markers = set()   # every marker id in the file
+
+    def _open(self, tag, attrs):
+        top = self.stack[-1]
+        if tag in AUTOCLOSE and top.tag == tag:
+            self.stack.pop()
+            top = self.stack[-1]
+        a = {k: (v if v is not None else "") for k, v in attrs}
+        n = Node(tag, a, self.getpos()[0], top)
+        n.exempt |= self.pending
+        for v in a.values():
+            ids = marker_ids(v)
+            n.exempt |= ids
+            self.markers |= ids
+        self.pending = set()
+        top.children.append(n)
+        self.nodes.append(n)
+        if "style" in a:
+            self.css.append((n.line, "x{" + a["style"] + "}", n.svg))
+        return n
+
+    def handle_starttag(self, tag, attrs):
+        n = self._open(tag, attrs)
+        if tag not in VOID:
+            self.stack.append(n)
+
+    def handle_startendtag(self, tag, attrs):
+        self._open(tag, attrs)
+
+    def handle_endtag(self, tag):
+        for i in range(len(self.stack) - 1, 0, -1):
+            if self.stack[i].tag == tag:
+                del self.stack[i:]
+                return
+
+    def handle_data(self, data):
+        top = self.stack[-1]
+        if top.tag == "style":
+            self.css.append((self.getpos()[0], data, top.svg))
+            self.markers |= marker_ids(data)
+            return
+        if data.strip():
+            top.text.append(data.strip())
+
+    def handle_comment(self, data):
+        ids = marker_ids(data)
+        self.pending |= ids
+        self.markers |= ids
+
+
+# ---------------------------------------------------------------- CSS
+
+def css_decls(css_blocks):
+    """Yield (line, selector, prop, value, in_svg) from <style> blocks and style attributes."""
+    for start, text, in_svg in css_blocks:
+        clean = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+        for rule in re.finditer(r"([^{}]*)\{([^{}]*)\}", clean):
+            sel = rule.group(1).strip()
+            for d in re.finditer(r"([\w-]+)\s*:\s*([^;]+)", rule.group(2)):
+                line = start + clean.count("\n", 0, rule.start(2) + d.start())
+                yield line, sel, d.group(1).lower(), d.group(2).strip(), in_svg
+
+
+def to_px(num, unit):
+    n = float(num)
+    return n * {"px": 1, "rem": 16, "em": 16, "pt": 4 / 3}[unit.lower()]
+
+
+def norm_color(c):
+    c = c.lower().replace(" ", "")
+    if c.startswith("#"):
+        h = c[1:]
+        if len(h) in (3, 4):
+            h = "".join(ch * 2 for ch in h)
+        return "#" + h
+    return c
+
+
+def split_top(value):
+    out, depth, cur = [], 0, ""
+    for ch in value:
+        depth += ch == "("
+        depth -= ch == ")"
+        if ch == "," and depth == 0:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return out + [cur]
+
+
+SPACING_PROP = re.compile(r"^(?:margin|padding)(?:-(?:top|right|bottom|left|inline|block)(?:-start|-end)?)?$"
+                          r"|^(?:gap|row-gap|column-gap|grid-gap|grid-row-gap|grid-column-gap)$")
+
+
+# ---------------------------------------------------------------- checks
+
+def check(text, is_svg_file):
+    p = Parser()
+    p.feed(text)
+    p.close()
+    lines = text.split("\n")
+    hits = []  # (line, sev, rid, match, node-or-None)
+
+    def hit(line, sev, rid, match, node=None, aggregate=False):
+        if node is not None and (rid in node.exempt or "all" in node.exempt):
+            return
+        if aggregate and (rid in p.markers or "all" in p.markers):
+            return
+        src = lines[line - 1] if 0 < line <= len(lines) else ""
+        ids = marker_ids(src)
+        if rid in ids or "all" in ids:
+            return
+        m = re.sub(r"\s+", " ", match).strip()
+        hits.append((line, sev, rid, m[:57] + "..." if len(m) > 60 else m))
+
+    nodes = p.nodes
+    decls = list(css_decls(p.css))
+    svg_classes = {c for n in nodes if n.svg for c in n.classes()}
+    html_classes = {c for n in nodes if not n.svg for c in n.classes()}
+
+    # gradients
+    grads = []
+    for line, sel, prop, val, _ in decls:
+        for _m in GRADIENT.finditer(val):
+            grads.append((line, val))
+        if prop in ("background-clip", "-webkit-background-clip") and "text" in val.lower():
+            hit(line, FAIL, "gradient-soup", f"{prop}: {val}")
+        if prop == "-webkit-text-fill-color" and "transparent" in val.lower():
+            hit(line, FAIL, "gradient-soup", f"{prop}: {val}")
+    svg_grads = [n for n in nodes if n.tag in ("lineargradient", "radialgradient")]
+    total = len(grads) + len(svg_grads)
+    if total > 3:
+        first = min([g[0] for g in grads] + [n.line for n in svg_grads])
+        hit(first, WARN, "gradient-soup", f"{total} gradients", aggregate=True)
+
+    # emoji
+    for n in nodes:
+        if n.tag in NOTEXT or n.svg:
+            continue
+        own = " ".join(n.text)
+        if n.tag in ("h1", "h2", "h3", "h4", "h5", "h6", "button", "summary") or n.attrs.get("role") == "button":
+            t = n.full_text()
+            m = EMOJI.search(t)
+            if m:
+                hit(n.line, FAIL, "emoji-icons", f"<{n.tag}> {t}", n)
+            continue
+        if any(a.tag in ("h1", "h2", "h3", "h4", "h5", "h6", "button", "summary") for a in n.ancestors()):
+            continue
+        t = n.full_text()
+        if n.tag == "li" and t and EMOJI.match(t):
+            hit(n.line, WARN, "emoji-icons", f"<li> {t}", n)
+        elif own and not n.children and EMOJI.sub("", own).strip() == "" and n.tag != "li":
+            if not (n.parent and n.parent.tag == "li" and EMOJI.match(n.parent.full_text())):
+                hit(n.line, WARN, "emoji-icons", f"<{n.tag}> {own}", n)
+
+    # cards
+    def is_card(n):
+        return not n.svg and any(CARD_TOKEN.match(c) for c in n.classes())
+    cards = [n for n in nodes if is_card(n)]
+    for n in cards:
+        outer = next((a for a in n.ancestors() if is_card(a)), None)
+        if outer is not None:
+            hit(n.line, FAIL, "card-soup", f'class="{n.attrs.get("class")}" inside line {outer.line}', n)
+    if len(cards) > 12:
+        hit(cards[12].line, WARN, "card-soup", f"{len(cards)} card, tile or panel elements", aggregate=True)
+
+    # spacing, type sizes, colors, shadows
+    spacing, sizes, colors, shadows = {}, {}, {}, {}
+    for line, sel, prop, val, in_svg in decls:
+        if SPACING_PROP.match(prop):
+            for num, unit in LENGTH.findall(val):
+                v = round(abs(to_px(num, unit)) * 2) / 2
+                if v:
+                    spacing.setdefault(v, line)
+        if prop in ("font-size", "font"):
+            for num, unit in LENGTH.findall(val.split("/")[0]):
+                px = round(to_px(num, unit), 1)
+                sizes.setdefault(px, line)
+                svgish = in_svg or is_svg_file or svg_selector(sel, svg_classes, html_classes)
+                if px < 12 and not svgish:
+                    hit(line, FAIL, "tiny-text", f"{sel} {{{prop}: {val}}}" if sel != "x" else f"{prop}: {val}")
+                break
+        for c in COLOR.findall(val):
+            colors.setdefault(norm_color(c), line)
+        if prop == "box-shadow" and val.lower() not in ("none", "inherit", "initial", "unset"):
+            shadows.setdefault(val, line)
+            for sh in split_top(val):
+                toks = re.sub(r"\([^)]*\)", " ", sh).split()
+                lens = [to_px(m.group(1), m.group(2) or "px") for m in
+                        (re.match(r"^(-?\d*\.?\d+)(px|rem|em)?$", t, re.I) for t in toks) if m]
+                if len(lens) >= 3 and lens[2] >= 20:
+                    hit(line, WARN, "heavy-shadow", f"box-shadow: {val}")
+                    break
+    for n in nodes:
+        for attr in ("fill", "stroke", "stop-color", "color", "bgcolor"):
+            for c in COLOR.findall(n.attrs.get(attr, "")):
+                colors.setdefault(norm_color(c), n.line)
+
+    def agg(store, limit, sev, rid, unit=""):
+        if len(store) > limit:
+            vals = sorted(store)
+            line = sorted(store.values())[limit]
+            shown = ", ".join(f"{v:g}{unit}" if isinstance(v, float) else str(v) for v in vals)
+            hit(line, sev, rid, f"{len(store)} values: {shown}", aggregate=True)
+    if len(spacing) > 14:
+        agg(spacing, 14, FAIL, "inconsistent-spacing", "px")
+    else:
+        agg(spacing, 8, WARN, "inconsistent-spacing", "px")
+    agg(sizes, 6, WARN, "too-many-type-sizes", "px")
+    agg(colors, 12, WARN, "too-many-colors")
+    if len(shadows) > 4:
+        hit(sorted(shadows.values())[4], WARN, "heavy-shadow", f"{len(shadows)} distinct box-shadows",
+            aggregate=True)
+
+    # placeholder copy and fake KPIs
+    for n in nodes:
+        if n.tag in NOTEXT or any(a.tag in NOTEXT for a in n.ancestors()):
+            continue
+        own = " ".join(n.text)
+        for src in [own] + [n.attrs.get(a, "") for a in ("placeholder", "value", "alt", "title", "content",
+                                                          "aria-label")]:
+            m = PLACEHOLDER.search(src)
+            if m:
+                hit(n.line, FAIL, "placeholder-copy", src[m.start():m.start() + 40], n)
+                break
+        for m in KPI.finditer(own):
+            # Context: the element's parent (the tile or row), its title, and for a table cell the whole table.
+            scope = n.parent if n.parent is not None and n.parent.tag != "#root" else n
+            ctx = scope.full_text() + " " + " ".join(x.attrs.get(a, "") for x in (n, scope)
+                                                       for a in ("title", "aria-label"))
+            table = next((a for a in n.ancestors() if a.tag == "table"), None)
+            if table is not None:
+                ctx += " " + table.full_text()
+            if not CONTEXT.search(ctx.replace(m.group(0), " ")):
+                hit(n.line, WARN, "fake-dashboard", m.group(0), n)
+
+    check_svg(p, nodes, decls, hit)
+    hits.sort(key=lambda h: (h[0], h[1] != FAIL))
+    return hits
+
+
+def svg_selector(sel, svg_classes, html_classes):
+    """True when every selector in a rule targets SVG text or classes used only inside SVG."""
+    parts = [s.strip() for s in sel.split(",") if s.strip()]
+    if not parts:
+        return False
+    for s in parts:
+        last = re.split(r"[\s>+~]+", s)[-1]
+        tag = re.match(r"^[a-z]+", last)
+        cls = set(re.findall(r"\.([\w-]+)", last))
+        if tag and tag.group(0) in SVG_ONLY:
+            continue
+        if cls and cls <= svg_classes and not (cls & html_classes):
+            continue
+        if s.startswith("svg") or " svg " in f" {s} ":
+            continue
+        return False
+    return True
+
+
+def num(v, default=0.0):
+    m = re.match(r"\s*(-?\d*\.?\d+)", v or "")
+    return float(m.group(1)) if m else default
+
+
+def translate_of(n):
+    dx = dy = 0.0
+    for a in [n] + list(n.ancestors()):
+        m = re.search(r"translate\(\s*(-?[\d.]+)[\s,]*(-?[\d.]+)?", a.attrs.get("transform", ""))
+        if m:
+            dx += float(m.group(1))
+            dy += float(m.group(2) or 0)
+    return dx, dy
+
+
+def check_svg(p, nodes, decls, hit):
+    svg_nodes = [n for n in nodes if n.svg]
+    if not svg_nodes:
+        return
+    # font size by simple selector from svg-ish CSS rules
+    class_size, tag_size = {}, {}
+    for line, sel, prop, val, _ in decls:
+        if prop != "font-size" or sel == "x":
+            continue
+        m = LENGTH.search(val)
+        size = to_px(*m.groups()) if m else (num(val) if re.match(r"\s*\d", val) else None)
+        if size is None:
+            continue
+        for s in sel.split(","):
+            last = re.split(r"[\s>+~]+", s.strip())[-1]
+            for c in re.findall(r"\.([\w-]+)", last):
+                class_size[c] = size
+            t = re.match(r"^[a-z]+", last)
+            if t:
+                tag_size[t.group(0)] = size
+
+    def font_size(n):
+        for a in [n] + list(n.ancestors()):
+            st = re.search(r"font-size\s*:\s*([^;]+)", a.attrs.get("style", ""))
+            if st:
+                return num(st.group(1), 16)
+            if "font-size" in a.attrs:
+                return num(a.attrs["font-size"], 16)
+            for c in a.classes():
+                if c in class_size:
+                    return class_size[c]
+            if a.tag in tag_size:
+                return tag_size[a.tag]
+            if a.tag == "svg":
+                break
+        return 16.0
+
+    texts = [n for n in svg_nodes if n.tag == "text"]
+    boxes = []
+    for t in texts:
+        fs = font_size(t)
+        if fs < 11:
+            hit(t.line, WARN, "svg-tiny-text", f"{fs:g} units: {t.full_text()}", t)
+        positioned = [c for c in t.children if c.tag == "tspan" and ("y" in c.attrs or "dy" in c.attrs)]
+        parts = positioned or [t]
+        dx, dy = translate_of(t)
+        x0, y0 = num(t.attrs.get("x")), num(t.attrs.get("y"))
+        y_run = y0
+        for part in parts:
+            label = part.full_text()
+            if not label:
+                continue
+            pfs = font_size(part)
+            x = num(part.attrs.get("x"), x0) + dx
+            if "y" in part.attrs:
+                y_run = num(part.attrs.get("y"))
+            elif "dy" in part.attrs:
+                y_run += num(part.attrs["dy"]) * (pfs if part.attrs["dy"].strip().endswith("em") else 1)
+            y = y_run + dy
+            w = len(label) * 0.55 * pfs
+            anchor = part.attrs.get("text-anchor") or t.attrs.get("text-anchor") or "start"
+            left = x - w / 2 if anchor == "middle" else x - w if anchor == "end" else x
+            boxes.append((left, y - 0.75 * pfs, left + w, y + 0.2 * pfs, t, label))
+    for i in range(len(boxes)):
+        for j in range(i + 1, len(boxes)):
+            a, b = boxes[i], boxes[j]
+            if a[4] is b[4] and a[5] == b[5]:
+                continue
+            ix = min(a[2], b[2]) - max(a[0], b[0])
+            iy = min(a[3], b[3]) - max(a[1], b[1])
+            if ix > 1 and iy > 1:
+                hit(b[4].line, WARN, "label-collision", f'"{a[5]}" / "{b[5]}"', b[4])
+
+    # effects on shapes
+    defs = {n.attrs.get("id"): n for n in svg_nodes if n.attrs.get("id")}
+
+    def shadow_filter(f):
+        kids = {d.tag for d in walk(f)}
+        return "fedropshadow" in kids or "fegaussianblur" in kids
+    for n in svg_nodes:
+        if n.tag not in SHAPES:
+            continue
+        style = n.attrs.get("style", "")
+        fill = n.attrs.get("fill", "") + " " + (re.search(r"fill\s*:\s*([^;]+)", style) or [None, ""])[1]
+        filt = n.attrs.get("filter", "") + " " + (re.search(r"filter\s*:\s*([^;]+)", style) or [None, ""])[1]
+        ref = re.search(r"url\(\s*#([\w-]+)", fill)
+        if ref and defs.get(ref.group(1)) is not None and defs[ref.group(1)].tag in ("lineargradient",
+                                                                                      "radialgradient"):
+            hit(n.line, WARN, "diagram-effects", f"<{n.tag} fill=url(#{ref.group(1)})>", n)
+            continue
+        ref = re.search(r"url\(\s*#([\w-]+)", filt)
+        if (ref and defs.get(ref.group(1)) is not None and shadow_filter(defs[ref.group(1)])) or "drop-shadow" in filt:
+            hit(n.line, WARN, "diagram-effects", f"<{n.tag} filter={filt.strip()}>", n)
+
+    # fills
+    fills = {}
+    for n in svg_nodes:
+        if n.tag not in SHAPES and n.tag != "text":
+            continue
+        style = n.attrs.get("style", "")
+        for v in (n.attrs.get("fill", ""), (re.search(r"fill\s*:\s*([^;]+)", style) or [None, ""])[1]):
+            v = v.strip().lower()
+            if v and v not in ("none", "transparent", "currentcolor", "inherit") and not v.startswith("url"):
+                fills.setdefault(norm_color(v), n.line)
+    for line, sel, prop, val, in_svg in decls:
+        if prop == "fill" and (in_svg or sel != "x"):
+            v = val.strip().lower()
+            if COLOR.match(v):
+                fills.setdefault(norm_color(v), line)
+    if len(fills) > 8:
+        hit(sorted(fills.values())[8], WARN, "rainbow-palette", f"{len(fills)} fill colors: " + ", ".join(sorted(fills)),
+            aggregate=True)
+
+    # arrows
+    centers = []
+    for b in boxes:
+        centers.append(((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, b))
+    for n in svg_nodes:
+        if n.tag not in ("line", "path", "polyline"):
+            continue
+        has_marker = "marker-end" in n.attrs or "marker-end" in n.attrs.get("style", "")
+        if not has_marker:
+            continue
+        dx, dy = translate_of(n)
+        if n.tag == "line":
+            pts = [(num(n.attrs.get("x1")), num(n.attrs.get("y1"))), (num(n.attrs.get("x2")), num(n.attrs.get("y2")))]
+        else:
+            nums = [float(v) for v in re.findall(r"-?\d*\.?\d+", n.attrs.get("d", n.attrs.get("points", "")))]
+            if len(nums) < 4:
+                continue
+            pts = [(nums[0], nums[1]), (nums[-2], nums[-1])]
+        mx, my = (pts[0][0] + pts[1][0]) / 2 + dx, (pts[0][1] + pts[1][1]) / 2 + dy
+        if not any(math.hypot(cx - mx, cy - my) <= 60 or (b[0] - 8 <= mx <= b[2] + 8 and b[1] - 30 <= my <= b[3] + 30)
+                   for cx, cy, b in centers):
+            hit(n.line, WARN, "unlabeled-arrow", f"<{n.tag}> at {mx:g},{my:g}", n)
+
+
+def walk(n):
+    for c in n.children:
+        yield c
+        yield from walk(c)
+
+
+# ---------------------------------------------------------------- output
+
+def find_prose_checker():
+    skill = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for cand in (os.path.join(skill, "..", "unschmuckify-writing", "scripts", "check"),
+                 os.path.join(skill, "scripts", "check")):
+        if os.path.isfile(cand):
+            return os.path.normpath(cand)
+    return None
+
+
+def report(path, hits, strict, show_all):
+    fails = sum(1 for h in hits if h[1] == FAIL)
+    warns = len(hits) - fails
+    shown_warn = 0
+    for line, sev, rid, match in hits:
+        if sev == WARN:
+            shown_warn += 1
+            if shown_warn > WARN_CAP and not show_all:
+                continue
+        print(f'{path}:{line}: {sev} {rid} "{match}" -> {HINT[rid]}')
+    if warns > WARN_CAP and not show_all:
+        print(f"... {warns - WARN_CAP} more WARN (--all to show)")
+    verdict = "FAIL" if fails or (strict and warns) else "PASS"
+    print(f"check-page: {verdict} {path}: {fails} fail, {warns} warn")
+    return verdict == "PASS"
+
+
+def main(argv):
+    args = argv[1:]
+    if os.environ.get("UNSCHMUCKIFY", "").strip().lower() == "off":
+        print("check-page: skipped (UNSCHMUCKIFY=off)")
+        return 0
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if args else 2
+    if "--list" in args:
+        for rid, sev, threshold, hint in RULES:
+            print(f"{rid}\t{sev}\t{threshold}\t-> {hint}")
+        return 0
+    flags = {a for a in args if a.startswith("--")}
+    unknown = flags - {"--strict", "--all", "--prose"}
+    if unknown:
+        print(f"check-page: unknown option {sorted(unknown)[0]}")
+        return 2
+    paths = [a for a in args if not a.startswith("--")]
+    if not paths:
+        print("check-page: no files given")
+        return 2
+    ok = True
+    for path in paths:
+        if not path.lower().endswith((".html", ".htm", ".svg")):
+            print(f"check-page: {path}: not .html, .htm or .svg")
+            return 2
+        try:
+            text = open(path, encoding="utf-8", errors="replace").read()
+        except OSError as e:
+            print(f"check-page: cannot read {path}: {e.strerror}")
+            return 2
+        ok = report(path, check(text, path.lower().endswith(".svg")), "--strict" in flags, "--all" in flags) and ok
+    if "--prose" in flags:
+        prose = find_prose_checker()
+        if not prose:
+            print("check-page: prose checker not found")
+            return 2
+        import subprocess
+        r = subprocess.run([sys.executable, prose] + (["--strict"] if "--strict" in flags else [])
+                           + [p for p in paths if not p.lower().endswith(".svg")])
+        ok = ok and r.returncode == 0
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
