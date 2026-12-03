@@ -220,6 +220,103 @@ Sources are listed at the end; standards rules are in `standards.md`.
 - The answer comes first. Microsoft: "Get to the point fast"; plain language guidelines: "Put the most important
   information at the beginning" [MS tips; PLG organize].
 
+## Tells that Hacker News commenters call out
+
+From 3,140 Hacker News comments that call out AI text, collected 2026-12-03; counts per theme and the method
+are in `community-tells.md`.
+
+### chatbot-disclaimer: model self-reference *(FAIL)*
+- Bad: "As an AI language model, I cannot verify the release date."
+- Why: Hacker News comments, collected 2026-12-03; 40 comments name this tell. Commenters call it "a signature from ChatGPT" and point to papers published with the phrase left in.
+- Fix: "I did not find the release date in the changelog or the tags."
+
+### email-opener: the stock greeting *(FAIL)*
+- Bad: "I hope this email finds you well. The invoice is attached."
+- Why: Hacker News comments, collected 2026-12-03; 1 comment names this tell, as a salutation "chatgpt thinks the first paragraph" needs. The checker passes it today.
+- Fix: "The March invoice is attached; it is due on 15 April."
+
+### suspense-pivot: manufactured suspense *(FAIL)*
+- Bad: "And that's where the real problem begins: nobody owns the cache."
+- Bad: "Let that sink in."
+- Why: Hacker News comments, collected 2026-12-03; 15 comments name this tell. Commenters list `here's the kicker`, `let that sink in` and `here's the part nobody talks about` as wasted words with a "breathless TED" sound. `heres-the-thing` does not catch these forms.
+- Fix: "Nobody owns the cache, so stale entries stay for weeks."
+
+### whether-youre: the everyone-audience clause *(WARN)*
+- Bad: "Whether you're a beginner or a pro, this guide has you covered."
+- Why: Hacker News comments, collected 2026-12-03; 4 comments name this tell, in lists of GPT "vocabulary fingerprints" next to `in today's fast-paced world`.
+- Fix: "This guide is for people who have written one Terraform module."
+
+## Words
+
+### claude-tics: Claude-era vocabulary *(WARN)*
+- Bad: "That log line is the smoking gun, and it quietly explains the outage."
+- Why: Hacker News comments, collected 2026-12-03; 50 comments name this tell. "Load-bearing" (already in `words.tsv`), "smoking gun", "quietly", "genuinely", "in service of", "sharpens the framing" and "honest caveat" are the words commenters now quote as Claude-isms; one reply parodied a post by stringing them together.
+- Fix: "The log line at 03:12 shows the disk filled, which stopped the writes."
+
+### formal-connective: essay connectives *(WARN)*
+- Bad: "The job runs hourly. Furthermore, it retries twice on failure."
+- Why: Hacker News comments, collected 2026-12-03; 50 comments name the formal or marketing register as a tell ("it reads like corporate-speak. There's no voice there"). Sentence-initial "Furthermore", "Moreover" and "Additionally" are the patterned part of it.
+- Fix: "The job runs hourly and retries twice on failure."
+
+### exclamation: exclamation marks in plain statements *(WARN)*
+- Bad: "The migration finished in under a minute!"
+- Why: Hacker News comments, collected 2026-12-03; 30 comments name fake enthusiasm as a tell, described as an "overly casual, upbeat, Californian sales assistant manner".
+- Fix: "The migration finished in 48 seconds."
+
+## Formatting
+
+### emoji-decoration: emoji in headings and lists *(WARN)*
+- Bad: "🚀 Faster builds and ✅ green tests"
+- Why: Hacker News comments, collected 2026-12-03; 50 comments name this tell: "emojis on headers", documents "clearly chatgpt generated, tables and emojis included", and "hard to imagine a real human picking emojis to match feature description for a long list".
+- Fix: "Builds take 4 minutes instead of 11, and all 312 tests pass."
+
+### bold-lead-in: bold label at the start of each list item *(WARN)*
+- Bad: "- **Performance:** The cache makes reads faster."
+- Why: Hacker News comments, collected 2026-12-03; 175 comments name list and heading structure as a tell ("subheading and dot point spam", "bold heading-sentence paragraphs", "Capitalized Colon-Delimited Headers"). `listicle` catches only fragment lists.
+- Fix: "- The cache cuts median read time from 40 ms to 6 ms."
+
+### title-case-heading: headings in title case *(WARN)*
+- Bad: "## Why This Matters For Your Team"
+- Why: Hacker News comments, collected 2026-12-03; 2 comments name this tell, including "ChatGPT's distinctive formatting style of bulleted list with Capitalized Colon-Delimited Headers". Google and Microsoft style guides use sentence case for headings.
+- Fix: "## Why the cache matters for the team"
+
+### colon-title: the "X: A Y of Z" heading *(WARN)*
+- Bad: "## Unlocking Performance: A Deep Look at Caching"
+- Why: Hacker News comments, collected 2026-12-03; 10 comments name this tell ("these subtitle summaries smell like AI", "this style of colon use an LLM-ism").
+- Fix: "## How the cache cuts read time"
+
+## Checked by reading (manual)
+
+### wall-of-text *(manual)*
+- Bad: a 900-word README section that restates the same three facts under five headings.
+- Why: Hacker News comments, collected 2026-12-03; 220 comments name this tell, the second most common: "SO MUCH TEXT", "awful bloated LLM style", "needlessly verbose comments above everything".
+- Fix: Cut to what the reader needs to act. Each paragraph adds a fact the others do not have.
+
+### no-specifics *(manual)*
+- Bad: "This approach offers significant benefits for teams of all sizes."
+- Why: Hacker News comments, collected 2026-12-03; 95 comments name this tell ("bland LLM slop", "infinitely soulless", a landing page with "nothing that explains what your product actually does").
+- Fix: Name the number, the file, the user or the result: "Builds on the 40-person team dropped from 11 to 4 minutes."
+
+### invented-facts *(manual)*
+- Bad: "Timescale released the pgvector extension in 2023."
+- Why: Hacker News comments, collected 2026-12-03; 55 comments name this tell: confident numbers and attributions that turn out false, "plausible sounding technical jargon, combined with zero actual understanding".
+- Fix: Check every name, date, number and attribution against a source, and cite it. Remove what cannot be checked.
+
+### forced-metaphor *(manual)*
+- Bad: "The cache is the beating heart of the system, a lighthouse guiding every request."
+- Why: Hacker News comments, collected 2026-12-03; 25 comments name this tell ("broken metaphors and similes", "lots of weird metaphors").
+- Fix: Say what the thing does: "Every read checks the cache first."
+
+### formulaic-structure *(manual)*
+- Bad: every section opens with a one-line hook, gives three bullets and closes with a bold one-liner.
+- Why: Hacker News comments, collected 2026-12-03; 20 comments name this tell ("weirdly formulaic", "cookie cutter AI tells", paragraphs that repeat a setup, complication and punchline).
+- Fix: Let the content set the shape. A section with one point is one paragraph.
+
+### session-addressed-comments *(manual)*
+- Bad: `# Fixed the bug you mentioned: now we check for None first`
+- Why: Hacker News comments, collected 2026-12-03; 10 comments name this tell: AI code comments written "as if the audience is you, the user in the session", when code comments are for future readers.
+- Fix: `# user.email is None for accounts created by SSO`
+
 ## Sources
 
 - [WP:AIPARALLEL], [WP:RO3], [WP:AIDASH], [WP:CONCLUSION], [WP:CERTAINLY], [WP:AISTYLE], [WP:AIVOCAB]: Wikipedia,
@@ -243,3 +340,4 @@ Sources are listed at the end; standards rules are in `standards.md`.
 - [Juzek & Ward]: "Why does ChatGPT delve so much?", COLING 2025. https://arxiv.org/abs/2412.11385
 - [Google tone], [Google words], [Google voice], [MS tips], [Apple], [PLG], [PLG writing], [PLG short],
   [PLG organize], [Economist], [Orwell]: see `standards.md`.
+- [HN 2026-12-03]: Hacker News comments collected through the Algolia API on 2026-12-03; see `community-tells.md`.

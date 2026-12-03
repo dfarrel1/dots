@@ -67,3 +67,25 @@ apology-loop	constructed	I should have checked the path first.
 -	constructed	Use Postgres, not SQLite: the data is relational.
 decision-theater	constructed	Two options: (a) merge now, (b) wait. (b) recommended.
 em-dash	constructed	To be precise, I reviewed every file — and the tests look good — but some cases fail.
+chatbot-disclaimer	community	As an AI language model, I cannot verify the release date.
+-	community	I did not find the release date in the changelog or the tags.
+email-opener	community	I hope this email finds you well. The invoice is attached.
+-	community	The March invoice is attached; it is due on 15 April.
+emoji-decoration	community	🚀 Faster builds and ✅ green tests
+-	community	Builds take 4 minutes instead of 11, and all 312 tests pass.
+title-case-heading	community	## Why This Matters For Your Team
+-	community	## Why the cache matters for the team
+colon-title	community	## Unlocking Performance: A Deep Look at Caching
+-	community	## How the cache cuts read time
+formal-connective	community	The job runs hourly. Furthermore, it retries twice on failure.
+-	community	The job runs hourly and retries twice on failure.
+suspense-pivot	community	And that's where the real problem begins: nobody owns the cache.
+-	community	Nobody owns the cache, so stale entries stay for weeks.
+whether-youre	community	Whether you're a beginner or a pro, this guide has you covered.
+-	community	This guide is for people who have written one Terraform module.
+claude-tics	community	That log line is the smoking gun, and it quietly explains the outage.
+-	community	The log line at 03:12 shows the disk filled, which stopped the writes.
+bold-lead-in	community	- **Performance:** The cache makes reads faster.
+-	community	- The cache cuts median read time from 40 ms to 6 ms.
+exclamation	community	The migration finished in under a minute!
+-	community	The migration finished in 48 seconds.

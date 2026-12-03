@@ -16,9 +16,10 @@ HTML; `-` reads stdin). Python standard library, no model call, milliseconds; pr
 - FAIL: not-x-but-y, agree-then-push-back, fake-balance ("that said"), hedge-stack, sycophancy, signpost-filler,
   restating-summary, closing-zinger, closing-offer, decision-theater, needless-question, safety-theater,
   performed-rigor, self-praise, passive-evasion, heres-the-thing, staccato, apology-loop, em-dash (two in one
-  sentence).
+  sentence), chatbot-disclaimer, email-opener, suspense-pivot.
 - WARN: tricolon, slop-vocabulary, weak-words, wordy-phrase, pre-announce, there-is, jargon, undefined-acronym,
-  unexplained-code, listicle.
+  unexplained-code, listicle, whether-youre, claude-tics, formal-connective, exclamation, emoji-decoration,
+  bold-lead-in, title-case-heading, colon-title.
 - `scripts/check --list` prints every rule with its fix hint.
 
 Each rule id has an entry in `references/catalog.md` with a real example, the reason, the rewrite and sources.
@@ -38,6 +39,7 @@ Open it only for a hit whose hint is not enough.
 |---|---|
 | `references/catalog.md` | The habits, one entry per rule, with sources. |
 | `references/standards.md` | Rules quoted from the Google, Microsoft, Apple, US plain language and Economist style guides and Orwell. |
+| `references/community-tells.md` | What 3,140 Hacker News comments call out as AI tells, by theme, with counts and method. |
 | `references/words.tsv`, `known-terms.tsv` | Idioms and session words to warn on; acronyms treated as known. |
 | `references/messages.md`, `briefs.md`, `terminal.md`, `commits-and-prs.md` | Extra habits for messages, agent briefs, CLI output and review comments. |
-| `scripts/tests/test_check.py`, `corpus.tsv` | 68 samples, 16 from agent transcripts; run `python3 scripts/tests/test_check.py`. |
+| `scripts/tests/test_check.py`, `corpus.tsv` | 90 samples, 16 from agent transcripts and 22 from the Hacker News themes; run `python3 scripts/tests/test_check.py`. |
