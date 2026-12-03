@@ -1,6 +1,6 @@
 ---
 name: unschmuckify-writing
-description: "Use before sentences leave for a person to read: a chat reply longer than a few lines, an email or message, a review comment, help text, UI or CLI wording, a brief for another agent. Also use when a person says text reads like AI, is vague, hedged, padded, sycophantic or full of jargon. Flags the LLM sentence habits: \"not X, but Y\", \"I agree, but I have to push back\", fake balance, hedge stacks, \"great question\", \"it's worth noting\", tricolons, em-dash cascades, restating summaries, closing lines, \"want me to...?\", \"your call\", vague safety concerns, \"to be precise\", \"I carefully reviewed\", \"here's the thing\". Not for PR descriptions, commits, changelogs or status reports (unschmuckify-generated), document layout (unschmuckify-documents) or code."
+description: "Use before sentences leave for a person to read: a chat reply longer than a few lines, an email or message, a review comment, help text, UI or CLI wording, a brief for another agent. Also use when a person says text reads like AI, is vague, hedged, padded, sycophantic or full of jargon. Flags the shoddy sentences LLM agents write: \"not X, but Y\", \"I agree, but I have to push back\", fake balance, hedge stacks, \"great question\", \"it's worth noting\", tricolons, em-dash cascades, restating summaries, closing lines, \"want me to...?\", \"your call\", vague safety concerns, \"to be precise\", \"I carefully reviewed\", \"here's the thing\". Not for PR descriptions, commits, changelogs or status reports (unschmuckify-generated), document layout (unschmuckify-documents) or code."
 ---
 
 # Unschmuckify: writing
@@ -37,9 +37,9 @@ Open it only for a hit whose hint is not enough.
 
 | File | What it holds |
 |---|---|
-| `references/catalog.md` | The habits, one entry per rule, with sources. |
+| `references/catalog.md` | The shoddy sentences, one entry per rule, with sources. |
 | `references/standards.md` | Rules quoted from the Google, Microsoft, Apple, US plain language and Economist style guides and Orwell. |
-| `references/community-tells.md` | What 3,140 Hacker News comments call out as AI tells, by theme, with counts and method. |
+| `references/community-complaints.md` | What 3,140 Hacker News comments complain about in shoddy AI-written text, by theme, with counts and method. |
 | `references/words.tsv`, `known-terms.tsv` | Idioms and session words to warn on; acronyms treated as known. |
-| `references/messages.md`, `briefs.md`, `terminal.md`, `commits-and-prs.md` | Extra habits for messages, agent briefs, CLI output and review comments. |
+| `references/messages.md`, `briefs.md`, `terminal.md`, `commits-and-prs.md` | More shoddy writing in messages, agent briefs, CLI output and review comments. |
 | `scripts/tests/test_check.py`, `corpus.tsv` | 90 samples, 16 from agent transcripts and 22 from the Hacker News themes; run `python3 scripts/tests/test_check.py`. |

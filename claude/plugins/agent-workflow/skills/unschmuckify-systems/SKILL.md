@@ -1,11 +1,11 @@
 ---
 name: unschmuckify-systems
-description: "Use when writing or reviewing an engineering or systems design: a design doc, ADR, RFC, architecture proposal, system plan or technology choice. Flags the habits of LLM designs: options listed with no recommendation, open questions the writer could answer, buzzword architecture (microservices, Kafka, Kubernetes, event sourcing) with no load numbers, a service per noun, speculative generality, future-proof as a goal, big-bang rewrites, checks that check nothing. Not for code style (unschmuckify-code) or document layout alone (unschmuckify-documents)."
+description: "Use when writing or reviewing an engineering or systems design: a design doc, ADR, RFC, architecture proposal, system plan or technology choice. Flags shoddy designs by LLM agents, judged by what breaks: no failure modes, checks that check nothing, options listed with no recommendation, open questions the writer could answer, buzzword architecture (microservices, Kafka, Kubernetes, event sourcing) with no load numbers, a service per noun, speculative generality, future-proof as a goal, big-bang rewrites. Not for code style (unschmuckify-code) or document layout alone (unschmuckify-documents)."
 ---
 
 # Unschmuckify: systems
 
-Designs that defer the decision, add machinery no requirement needs, or measure nothing. Checker: `scripts/check-design FILE` (Python standard library, no model call, milliseconds; prints only its
+Engineering defects first, judged by what breaks: designs with no failure modes, checks that check nothing, load nobody measured. Then designs that defer the decision or add machinery no requirement needs. Checker: `scripts/check-design FILE` (Python standard library, no model call, milliseconds; prints only its
 hits, exit 1 on any FAIL). Run it once on the finished work (`UNSCHMUCKIFY=final-only`, the default; `off` skips it). Fix only the
 flagged lines, run it once more, ship. The shared procedure is in the `unschmuckify` router skill.
 

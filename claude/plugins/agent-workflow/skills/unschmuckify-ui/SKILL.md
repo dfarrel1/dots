@@ -1,6 +1,6 @@
 ---
 name: unschmuckify-ui
-description: "Use when building or reviewing a user interface, web page, HTML report, dashboard, chart, SVG figure, diagram or illustration. Flags the visual habits of LLM-made pages and figures: decoration over information, gradients, emoji as icons, card soup, fake dashboards with invented numbers, inconsistent spacing, too many type sizes and colors, tiny text, placeholder copy, labels colliding, rainbow palettes, unlabeled arrows. Not for the wording on the page (unschmuckify-writing) or document structure (unschmuckify-documents)."
+description: "Use when building or reviewing a user interface, web page, HTML report, dashboard, chart, SVG figure, diagram or illustration. Flags the shoddy pages and figures LLM agents make: decoration over information, gradients, emoji as icons, card soup, fake dashboards with invented numbers, inconsistent spacing, too many type sizes and colors, tiny text, placeholder copy, labels colliding, rainbow palettes, unlabeled arrows. Not for the wording on the page (unschmuckify-writing) or document structure (unschmuckify-documents)."
 ---
 
 # Unschmuckify: UI and illustration

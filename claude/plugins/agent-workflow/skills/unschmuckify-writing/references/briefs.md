@@ -1,7 +1,7 @@
 # Briefs for other agents, prompts, skills and instructions
 
 **Receiver:** another agent now, and through its output, a person later. The brief is the agent's only context.
-Whatever the brief leaves vague, the agent fills in with its defaults, and those defaults are the habits in
+Whatever the brief leaves vague, the agent fills in with its defaults, and those defaults are the shoddy writing in
 this catalog.
 
 These rules apply when the brief or the agent's output will reach a person. Brief mechanics between agents that
@@ -17,7 +17,7 @@ Each paraphrase drifts. A rule built from a paraphrase can say the opposite of w
 - Bad: "Pick up lane B from the seam we found; skip the rung-3 stuff."
 - Fix: "Fix the date parser in `src/parse.rs`. The bug: dates before 1970 parse as 1970. Do not change the export code."
 
-### 3. Briefs that ask for the habits *(confuses)*
+### 3. Briefs that ask for shoddy writing *(confuses)*
 - Bad: "Include commit volume per repository" or "state every limitation and incident with its date"
 - Fix: Ask for what the reader needs: "what changed, why it matters to each role, where to read the code."
 

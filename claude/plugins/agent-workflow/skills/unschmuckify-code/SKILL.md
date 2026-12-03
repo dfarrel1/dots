@@ -1,11 +1,11 @@
 ---
 name: unschmuckify-code
-description: "Use when writing, reviewing or cleaning up finished code before a commit or PR, in any language. Flags the coding habits of LLM agents: try/except or catch blocks that swallow errors, comments that narrate the obvious or the session, apology comments, dead flags and commented-out code, placeholder stubs, needless abstraction (an interface or factory for one class), over-configuration, defensive checks for impossible cases, print debugging, hollow tests. Not for PR or commit text (unschmuckify-generated) or architecture (unschmuckify-systems)."
+description: "Use when writing, reviewing or cleaning up finished code before a commit or PR, in any language. Flags the shoddy code LLM agents write, judged by what breaks: errors that pass silently (try/except or catch blocks that swallow them), weakened or hollow tests, stubs that ship, comments that narrate the obvious or the session, apology comments, dead flags and commented-out code, needless abstraction (an interface or factory for one class), over-configuration, defensive checks for impossible cases, print debugging. Not for PR or commit text (unschmuckify-generated) or architecture (unschmuckify-systems)."
 ---
 
 # Unschmuckify: code
 
-Code that hides failures, explains itself badly, or carries machinery nothing uses. Checker: `scripts/check-code FILE|DIR` (Python standard library, no model call, milliseconds; prints only its
+Engineering defects first, judged by what breaks: errors that pass silently, weakened tests, stubs that ship. Then code that explains itself badly or carries machinery nothing uses. Checker: `scripts/check-code FILE|DIR` (Python standard library, no model call, milliseconds; prints only its
 hits, exit 1 on any FAIL). Run it once on the finished work (`UNSCHMUCKIFY=final-only`, the default; `off` skips it). Fix only the
 flagged lines, run it once more, ship. The shared procedure is in the `unschmuckify` router skill.
 

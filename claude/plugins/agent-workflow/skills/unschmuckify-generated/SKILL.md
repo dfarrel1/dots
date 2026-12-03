@@ -1,6 +1,6 @@
 ---
 name: unschmuckify-generated
-description: "Use whenever a PR description, commit message, changelog entry, release note or status report is written, generated or reviewed, by an agent or a person, before it is posted, pushed or sent. Runs scripts/check-generated, which blocks the habits of AI-generated change text: no opening that orients the reader, file-by-file dumps, every line restated as a bullet, internal codes and shas, emoji headings, empty template sections, ticked test plans with no command, release notes that list commits, \"various fixes and improvements\", buried breaking changes. Do not use for ordinary prose, documents, design docs, code or chat replies; unschmuckify-writing covers prose."
+description: "Use whenever a PR description, commit message, changelog entry, release note or status report is written, generated or reviewed, by an agent or a person, before it is posted, pushed or sent. Runs scripts/check-generated, which blocks the shoddy change text AI agents generate, the kind that leaves a reader unable to say what changed: no opening that orients the reader, file-by-file dumps, every line restated as a bullet, internal codes and shas, emoji headings, empty template sections, ticked test plans with no command, release notes that list commits, \"various fixes and improvements\", buried breaking changes. Do not use for ordinary prose, documents, design docs, code or chat replies; unschmuckify-writing covers prose."
 ---
 
 # Unschmuckify generated change text
@@ -18,9 +18,9 @@ them, what to do. Detail follows for those who need it.
 5. Manual checks: the description matches the final diff; it says the problem it solves; it reads without
    opening another document.
 
-`UNSCHMUCKIFY=off` skips the check for an agent already trusted to avoid these habits, or a loop that must not
+`UNSCHMUCKIFY=off` skips the check for an agent already trusted not to write this, or a loop that must not
 pause; the CI check runs regardless. Output is hits only: every FAIL, at most 10 WARN (`--all` for the rest).
-A line carrying `unschmuck-ok: <rule-id>` is exempt from that rule, for text that shows a habit on purpose.
+A line carrying `unschmuck-ok: <rule-id>` is exempt from that rule, for text that shows a bad example on purpose.
 
 ## CI check (optional)
 

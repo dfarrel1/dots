@@ -1,6 +1,6 @@
 ---
 name: unschmuckify-documents
-description: "Use when structuring or reviewing the layout of a document a person will read in Markdown or HTML: a README, report, runbook, handbook, brief, guide or wiki page. Flags the formatting habits of LLM documents: bullet fragments instead of prose, bold on every line, a heading over every sentence or two, tables that should be prose and prose that should be a table, nested lists, emoji headings, Overview/Summary/Conclusion sections that restate, callouts everywhere. Not for sentence wording (unschmuckify-writing), page visuals (unschmuckify-ui) or design decisions (unschmuckify-systems)."
+description: "Use when structuring or reviewing the layout of a document a person will read in Markdown or HTML: a README, report, runbook, handbook, brief, guide or wiki page. Flags the shoddy formatting LLM agents put in documents: bullet fragments instead of prose, bold on every line, a heading over every sentence or two, tables that should be prose and prose that should be a table, nested lists, emoji headings, Overview/Summary/Conclusion sections that restate, callouts everywhere. Not for sentence wording (unschmuckify-writing), page visuals (unschmuckify-ui) or design decisions (unschmuckify-systems)."
 ---
 
 # Unschmuckify: documents

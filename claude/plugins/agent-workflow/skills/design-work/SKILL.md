@@ -55,8 +55,8 @@ lost in your own tendency to try to sound clever and careful."*
 
 **Performing care** is announcing rigor instead of exercising it:
 
-- "Worth being precise about", "to be clear", "honestly", "stated rather than asserted",
-  "let me be careful here" — delete all of these and state the thing.
+- "Worth being precise about", "to be clear", "honestly", "stated rather than asserted", <!-- unschmuck-ok: performed-rigor -->
+  "let me be careful here" — delete all of these and state the thing. <!-- unschmuck-ok: performed-rigor -->
 - Hedges that carry no information. If a claim is uncertain, say what would settle it.
 - Flagging your own diligence. The work shows it or it does not.
 
@@ -68,14 +68,14 @@ into a spec or writer brief.
 
 **Performing cleverness** is writing for effect:
 
-- Aphorisms and closing zingers: "running out of memory with extra steps", "a defect in the
+- Aphorisms and closing zingers: "running out of memory with extra steps", "a defect in the <!-- unschmuck-ok: closing-zinger -->
   name, not the operator".
 - Elegant inversions and parallel constructions that restate a point already made.
 - Making the same point twice because the second phrasing is prettier. Cut the second.
 
 Test each sentence: **does it add information, or does it add tone?** Cut the tone.
 
-The full catalogs of these habits, one subskill per kind of work with a checker each (writing, documents, UI and figures, code, systems design, generated PR and changelog text), are the `unschmuckify` skills.
+The `unschmuckify` skills stop AI agents from doing shoddy work, these failures included: one subskill per kind of work with a checker each (writing, documents, UI and figures, code, systems design, generated PR and changelog text).
 
 ---
 
@@ -102,8 +102,8 @@ Both failure directions are real, and the second is the one to watch:
 | **Too thin** | "The storage card", "the config file", "it was slow" — no model, host, path or number. A reader cannot look any of it up or act on it | Name the specific thing |
 | **Too dense** | Opening a section with the mechanism, so a reader who does not already know the subsystem cannot get in | Lead with the plain claim, then the mechanism |
 
-**What counts as salient detail:** real names a reader can look up — hosts, file paths with
-line numbers, identifiers, commands, versions — and numbers with their units and how they were
+**What counts as salient detail:** real names a reader can look up (hosts, file paths with
+line numbers, identifiers, commands, versions) and numbers with their units and how they were
 obtained. **What does not:** invented shorthand, session-local abbreviations, or restating the
 plain sentence in more words.
 

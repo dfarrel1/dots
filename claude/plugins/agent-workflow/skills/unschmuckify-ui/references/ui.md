@@ -3,7 +3,7 @@
 **Receiver:** the person using the page, mid-task, who looks for one number or one action and reads only the
 words next to it.
 
-Each entry names one habit that AI agents leave in HTML pages, dashboards and app screens. The heading id is the
+Each entry names one kind of shoddy work AI agents leave in HTML pages, dashboards and app screens. The heading id is the
 rule id that `scripts/check-page` prints. **FAIL** means the checker blocks the page; **WARN** means the checker
 asks for a second look; **manual** means no static pattern finds it, so the writer checks it by looking at the
 page. Examples marked *(transcript)* come from pages Claude wrote in this operator's sessions, with names removed.
@@ -11,7 +11,7 @@ Run `scripts/check-page --list` for the exact thresholds. Figures and diagrams a
 
 The page checker and the visualization skill's `figlint.mjs` split the work. `figlint` renders the page in Chrome
 and measures what a reader sees: contrast, clipped and overlapping text, printed size. `check-page` reads the
-source and needs no browser; it looks for decoration habits such as gradients, emoji, nested cards and invented
+source and needs no browser; it looks for decoration such as gradients, emoji, nested cards and invented
 numbers. Run `check-page` on every page; run `figlint` as well when the page holds a figure.
 
 ## Decoration and layout (checked by check-page)
@@ -98,7 +98,7 @@ numbers. Run `check-page` on every page; run `figlint` as well when the page hol
   passed (94.4%), up from 91.6% the week before". Name the source under the table. Remove numbers you cannot
   source.
 
-## Layout and visual habits (manual)
+## Shoddy layout and visuals (manual)
 
 ### decoration-over-information: ornament where content should be *(manual)*
 - Bad: `--grid-overlay: linear-gradient(rgba(108, 245, 168, 0.04) 1px, transparent 1px)` laid over the whole page *(transcript)*
