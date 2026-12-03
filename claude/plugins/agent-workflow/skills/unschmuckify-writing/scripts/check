@@ -233,7 +233,7 @@ RULES = [
      "delete the announcement and give the content"),
     ("there-is", WARN, r"(?:^|\n|[.!?]\s+)(?P<h>there (?:is|are|was|were)) ",
      "start with the real subject: \"Three tests fail\", not \"There are three tests that fail\""),
-    # Tells that Hacker News commenters call out (references/community-tells.md, collected 2026-12-03).
+    # What Hacker News commenters complain about (references/community-complaints.md, collected 2026-12-03).
     ('chatbot-disclaimer', FAIL, r"\bas an ai(?: language model| assistant| model)?\b|\bi'?m (?:just )?an ai\b|\bas a large language model\b|\bmy (?:training data|knowledge cutoff)\b",
      'delete the disclaimer; state what was checked and what was not'),
     ('email-opener', FAIL, r"\bi hope (?:this|my) (?:email|message|note) finds you well\b|\bi hope you(?:'re| are) (?:doing )?well\b|\bhope you(?:'re| are) having a (?:great|good|wonderful) (?:day|week)\b",

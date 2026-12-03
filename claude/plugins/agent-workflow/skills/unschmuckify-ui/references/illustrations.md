@@ -4,7 +4,7 @@
 away one message.
 
 For how to build a figure, load the `visualization` skill; its `scripts/figlint.mjs` renders the figure in Chrome
-and measures overlap, clipping, contrast and printed size. This file lists the habits to remove. The entries
+and measures overlap, clipping, contrast and printed size. This file lists the shoddy work to remove. The entries
 marked as checked are found by `scripts/check-page`, which reads SVG source without rendering: its overlap and
 size checks are estimates, so where the two disagree, `figlint` is right. The heading id is the rule id;
 **WARN** means the checker asks for a second look and **manual** means the writer checks by looking.

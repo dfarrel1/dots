@@ -1,4 +1,4 @@
-# What Hacker News commenters call out as signs of AI-written text
+# What Hacker News commenters complain about in shoddy AI-written text
 
 Collected 2026-12-03 from Hacker News. Reddit refused the requests: old.reddit.com redirects every JSON search to a login page, and www.reddit.com returns HTTP 403. No Reddit data is included.
 
@@ -10,10 +10,10 @@ Collected 2026-12-03 from Hacker News. Reddit refused the requests: old.reddit.c
 | Comments fetched by walking 60 threads where commenters accused a post of being AI-written (`/api/v1/items/<story_id>`) | 29,809 |
 | Total hits | 73,005 |
 | Unique comments after de-duplication | 59,944 |
-| Kept: comments that call out AI text (a tell, a shorthand label, or a coded jab) | 3,140 |
-| Classified: kept comments that name at least one specific tell | 2,312 |
+| Kept: comments that complain about AI-written text (a named problem, a shorthand label, or a coded jab) | 3,140 |
+| Classified: kept comments that name at least one specific problem | 2,312 |
 | Kept comments that use a coded or sarcastic form | 1,070 |
-| Coded comments that name no specific tell (`Thanks ChatGPT` and similar) | 828 |
+| Coded comments that name no specific problem (`Thanks ChatGPT` and similar) | 828 |
 
 Comment dates run from 2009 to 2026-12-03; most are from 2025 and 2026. Each endpoint returned at most 500 hits per query for the first 30 queries and 300 for the second 29.
 
@@ -21,13 +21,13 @@ Queries, first set (500 hits per endpoint unless shown): `ChatGPT wrote`; `AI sl
 
 Queries, second set (300 per endpoint unless shown): `hello Claude`; `thanks ChatGPT`; `thanks Claude`; `nice try GPT`; `nice try ChatGPT`; `ok Opus`; `sure, Gemini`; `hi Mr. GPT` (45); `ignore previous instructions`; `ignore all previous instructions`; `Great question!`; `Certainly!`; `I hope this helps`; `As an AI language model`; `let's unpack`; `in today's fast-paced world` (130); `tapestry`; `a testament to`; `slop`; `GPT-ass`; `LinkedIn voice`; `corporate AI voice` (156); `reads like a prompt`; `em dash gives it away` (22); `clearly generated`; `did an LLM write this`; `the bullet points`; `you're absolutely right`; `this comment was written by`.
 
-Filtering ran in two passes. A comment was kept when it mentions AI or a model by name and uses a callout cue (`tell`, `giveaway`, `reads like`, `smells like`, `written by`, `slop`, `-isms`, `-speak`), or when it uses one of the coded forms listed below. A theme was counted when its keywords sit within 150 to 250 characters of both an AI term and a callout cue. Single-word tells (`delve`, `genuinely`, `utilize`) counted only when quoted or listed (`words like`, `phrases such as`). Job-listing threads were dropped. Each theme was then checked by reading 7 to 10 random matches; the precision column gives the share that were real callouts of that tell, and the estimate column is count times precision.
+Filtering ran in two passes. A comment was kept when it mentions AI or a model by name and uses a complaint cue (`tell`, `giveaway`, `reads like`, `smells like`, `written by`, `slop`, `-isms`, `-speak`), or when it uses one of the coded forms listed below. A theme was counted when its keywords sit within 150 to 250 characters of both an AI term and a complaint cue. Single overused words (`delve`, `genuinely`, `utilize`) counted only when quoted or listed (`words like`, `phrases such as`). Job-listing threads were dropped. Each theme was then checked by reading 7 to 10 random matches; the precision column gives the share that were real complaints about that theme, and the estimate column is count times precision.
 
 ## Themes
 
 The coded column counts keyword matches that came in a sarcastic or coded comment (mock-quoting, addressing the writer as the model, a prompt-injection joke, or a shorthand label).
 
-| Theme | Keyword matches | Coded | Precision (sample) | Estimated callouts |
+| Theme | Keyword matches | Coded | Precision (sample) | Estimated complaints |
 |---|---|---|---|---|
 | Em dashes | 412 | 40 | 8/10 | 330 |
 | Padding, walls of text, verbosity | 313 | 24 | 7/10 | 220 |
@@ -35,7 +35,7 @@ The coded column counts keyword matches that came in a sarcastic or coded commen
 | Bullet lists, bold, headers, section structure | 251 | 17 | 7/10 | 175 |
 | Generic, vague, bland content | 310 | 15 | 3/10 | 95 |
 | Sycophancy (`great question`, `you're absolutely right`) | 122 | 67 | 5/8 | 75 |
-| Phrase tells (`delve`, `tapestry`, `testament`, `robust`) | 116 | 11 | 5/8 | 70 |
+| Overused phrases (`delve`, `tapestry`, `testament`, `robust`) | 116 | 11 | 5/8 | 70 |
 | Confident wrong facts, hallucinated details | 139 | 4 | 4/10 | 55 |
 | Overly formal or marketing register (`in today's fast-paced world`, `furthermore`) | 78 | 15 | 5/8 | 50 |
 | Emoji in headings and lists | 68 | 2 | 6/8 | 50 |
@@ -59,7 +59,7 @@ The coded column counts keyword matches that came in a sarcastic or coded commen
 | Title-case headings | 8 | 0 | read all | 2 |
 | `I hope this email finds you well` | 1 | 0 | read all | 1 |
 
-Where the callout landed: 126 kept comments name a README, pull request, commit message, changelog or issue as the AI-written text.
+Where the complaint landed: 126 kept comments name a README, pull request, commit message, changelog or issue as the AI-written text.
 
 ## Coded and sarcastic forms
 
@@ -68,11 +68,11 @@ Where the callout landed: 126 kept comments name a README, pull request, commit 
 | Shorthand labels: `LLM-speak`, `GPT-isms`, `Claude-isms`, `AI-isms`, `AI voice`, `LLM voice`, `sloppers` | 525 | about 9/10 | `full of LLM-isms`, `the Claude voice is all over that article` |
 | Addressing the writer as the model | 208 | 10/12 | a whole reply that reads `Thanks ChatGPT` or `Nice try, ChatGPT.` |
 | Prompt-injection jokes | 196 | 9/12 | a reply telling the poster to disregard earlier instructions and write a poem, a limerick or a recipe |
-| Mock-quoting the tell back | 112 | 3/6 | quoting `you're absolutely right!` or `As an AI language model...` as a jab |
+| Mock-quoting the phrase back | 112 | 3/6 | quoting `you're absolutely right!` or `As an AI language model...` as a jab |
 | Poem or recipe requests | 50 | 3/6 | asking the suspected bot for a recipe for blueberry muffins or chocolate cake |
 | One-word verdicts | 15 | 3/6 | a reply that is only `slop` or `claude` |
 
-Most labels in the first row: llm-speak 155, ai voice 49, llm-isms and llmisms 83, gptisms and gpt-isms 46, ai-isms 26, claude-isms and claudeisms 31, sloppers 17. The most quoted phrases inside callouts were `it's not X, it's Y` in its spellings (about 110), `you're absolutely right` (34), `delve` (23), `as an AI language model` (21), `genuinely` (10) and `load-bearing` (14).
+Most labels in the first row: llm-speak 155, ai voice 49, llm-isms and llmisms 83, gptisms and gpt-isms 46, ai-isms 26, claude-isms and claudeisms 31, sloppers 17. The most quoted phrases inside complaints were `it's not X, it's Y` in its spellings (about 110), `you're absolutely right` (34), `delve` (23), `as an AI language model` (21), `genuinely` (10) and `load-bearing` (14).
 
 Parody is its own coded form: a reply written in the suspected model's voice. One reply to a post thanks Claude and strings the tics together:
 
@@ -110,7 +110,7 @@ Thread links point to the story the comment was posted under.
 > "A classic 'You're absolutely right! The package name I referenced does not exist!'" ([thread](https://news.ycombinator.com/item?id=50355767))
 > Reading "you're absolutely right..." makes one commenter want to laugh and destroy the computer at once. ([thread](https://news.ycombinator.com/item?id=47300329))
 
-### Phrase tells
+### Overused phrases
 > "GPT leaves vocabulary fingerprints... 'let's dive in', 'in today's fast-paced world', delve, tapestry, robust, leverage." ([thread](https://news.ycombinator.com/item?id=48796026))
 > "People latch onto the word 'delve' or an em-dash or the idiom of 'it's not X it's Y' as being proof." ([thread](https://news.ycombinator.com/item?id=48481947))
 
@@ -194,4 +194,4 @@ Thread links point to the story the comment was posted under.
 > Nobody reads salutations like "i hope this finds you well", which ChatGPT puts in the first paragraph. ([thread](https://news.ycombinator.com/item?id=42864854))
 
 ### False balance
-No sampled match was a clear callout; the keyword `on the other hand` mostly came from commenters' own arguments.
+No sampled match was a clear complaint; the keyword `on the other hand` mostly came from commenters' own arguments.

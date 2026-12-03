@@ -1,11 +1,11 @@
 ---
 name: unschmuckify
-description: "Router for the unschmuckify skills, which find and block the habits that make LLM-made work hard to use. Use when a deliverable spans several kinds of work (a page with prose, a figure and code; a design doc with diagrams), when a person says work 'reads like AI' without saying which part, or at close-out on everything the session produced. It names the subskill for each part and holds the shared procedure. For one kind of work, the subskill loads by itself: unschmuckify-writing, unschmuckify-documents, unschmuckify-ui, unschmuckify-code, unschmuckify-systems, unschmuckify-generated."
+description: "Router for the unschmuckify skills, which stop AI agents from doing shoddy work: writing, documents, pages, code, system designs and PR text that are painful to read or use, or that break. Use when a deliverable spans several kinds of work (a page with prose, a figure and code; a design doc with diagrams), when a person says work 'reads like AI' without saying which part, or at close-out on everything the session produced. It names the subskill for each part and holds the shared procedure. For one kind of work, the subskill loads by itself: unschmuckify-writing, unschmuckify-documents, unschmuckify-ui, unschmuckify-code, unschmuckify-systems, unschmuckify-generated."
 ---
 
 # Unschmuckify
 
-Work that fails its checker does not ship. Each subskill has its own catalog, standards, checker and tests.
+Shoddy work costs twice: it is painful to read or use, and it breaks. Work that fails its checker does not ship. Each subskill has its own catalog, standards, checker and tests.
 
 ## Which subskill
 
@@ -26,9 +26,9 @@ too.
 
 | Value | Meaning |
 |---|---|
-| `final-only` (default) | Check once, at the end, on the artifact a person will read: the PR body, the doc, the page, the final reply. Never on intermediate steps, drafts, tool calls or inner-loop edits. |
+| `final-only` (default) | Check once, at the end, on the finished artifact: the PR body, the doc, the page, the code, the final reply. Never on intermediate steps, drafts, tool calls or inner-loop edits. |
 | `off` | Skip entirely. Every checker prints one line and exits 0. Use it for trusted agents and throughput work: bulk or mechanical edits, generated fixtures, agent-to-agent messages. |
-| `on` | Also check intermediate artifacts a person will see before the end, such as a draft sent for review. |
+| `on` | Also check intermediate artifacts that leave the session before the end, such as a draft sent for review. |
 
 A brief that says `unschmuckify: internalized` means the same as `off` for that agent.
 
@@ -43,7 +43,7 @@ A brief that says `unschmuckify: internalized` means the same as `off` for that 
 4. **Ship.** A page or report carries its final checker lines at the foot.
 
 Never weaken a pattern, add an exemption marker (`unschmuck-ok: <rule-id>`) or move work into a quote to get a
-PASS. The marker is only for a line that shows a habit on purpose, such as a catalog of bad examples.
+PASS. The marker is only for a line that shows a bad example on purpose, such as a catalog of bad examples.
 
 Trigger test: `python3 tests/trigger_test.py` (needs the `claude` CLI) checks that each description selects
 its own tasks in `tests/tasks.tsv` and no other subskill's.

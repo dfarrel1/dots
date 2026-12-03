@@ -1,6 +1,6 @@
-# Catalog of habits in generated change text
+# Catalog of shoddy generated change text
 
-Each entry names one habit of AI-generated PR descriptions, commit messages, changelogs, release notes and status
+Each entry names one way AI agents write shoddy PR descriptions, commit messages, changelogs, release notes and status
 reports, shows a real example, says why it costs the reader, and gives the rewrite. The heading id is the rule id
 that `scripts/check-generated` prints. **FAIL** blocks the text; **WARN** asks for a second look; **manual** means
 the writer checks it by reading. Examples marked *(from our PRs)*, *(from our commits)* or *(from the bus)* are

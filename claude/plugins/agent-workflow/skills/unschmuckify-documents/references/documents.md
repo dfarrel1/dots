@@ -5,7 +5,7 @@ the session, and they read to decide or act. Often the document goes out under s
 
 Each entry uses the format of `catalog.md`. The heading id is the rule id that `scripts/check-doc` prints. FAIL
 means the checker blocks the document; WARN asks for a second look; manual means the writer checks it by reading.
-Sentence-level habits (contrast framing, filler, the restating sentence, fragment lists inside a paragraph) are
+Shoddy sentences (contrast framing, filler, the restating sentence, fragment lists inside a paragraph) are
 in `catalog.md` and `scripts/check`. Examples marked *(transcript)* are from Markdown that agents wrote in this
 operator's sessions, with names removed. For how to set the intent and structure of a design document, load the
 `design-work` skill; for design content, see `design.md`.
@@ -16,8 +16,8 @@ Run it with `scripts/check-doc FILE` (Markdown, or HTML by extension). `--list` 
 
 ### bullet-fragmentation: a document made of fragments *(FAIL over 60% short bullets; WARN over 40%)*
 - Bad: "## Benefits\n- Faster deploys\n- Less toil\n- Better visibility\n- Lower cost\n- Happier team"
-- Why: Wikipedia lists "Frequently presenting information in inline-header vertical lists" as a sign of AI text
-  [WP:AISTYLE]. Fragments drop the verbs and the because, so the reader has to guess how the items relate.
+- Why: Wikipedia's "Signs of AI writing" lists "Frequently presenting information in inline-header vertical
+  lists" as cleanup work [WP:AISTYLE]. Fragments drop the verbs and the because, so the reader has to guess how the items relate.
 - Fix: "Deploys take 4 minutes instead of 40 because the build cache is shared, so the on-call engineer no longer
   waits on each release."
 - Keep a list for steps, files, commands and items a reader ticks off. The checker counts bullets of 8 words or
@@ -33,7 +33,7 @@ Run it with `scripts/check-doc FILE` (Markdown, or HTML by extension). `--list` 
 
 ### inline-header-list: bullets that each start with a bold label *(WARN at 6 in a row)*
 - Bad: "- **Speed:** It is fast.\n- **Cost:** It is cheap.\n- **Security:** It is secure." (and three more)
-- Why: The same Wikipedia sign: "inline-header vertical lists" [WP:AISTYLE]. A run of labels stands in for the
+- Why: The same Wikipedia cleanup item: "inline-header vertical lists" [WP:AISTYLE]. A run of labels stands in for the
   reasoning that would connect them.
 - Fix: If each item has the same attributes, make a table. Otherwise write the paragraph.
 - Fine for a glossary of terms. Microsoft endorses a bold term followed by its definition [MS lists].
@@ -64,8 +64,8 @@ Run it with `scripts/check-doc FILE` (Markdown, or HTML by extension). `--list` 
 
 ### emoji-headings: emoji in headings *(FAIL)*
 - Bad: "## 🚀 Overview\n## ✅ Benefits\n## ⚠️ Risks"
-- Why: Wikipedia lists "Affixing emoji at the beginning of section titles or list entries" as a sign of AI text
-  [WP:AISTYLE]. The emoji adds nothing the heading text does not say.
+- Why: Wikipedia's "Signs of AI writing" lists "Affixing emoji at the beginning of section titles or list
+  entries" as cleanup work [WP:AISTYLE]. The emoji adds nothing the heading text does not say.
 - Fix: "## Risks"
 
 ### header-soup: several title headings, or skipped levels *(WARN)*
@@ -201,6 +201,6 @@ Run it with `scripts/check-doc FILE` (Markdown, or HTML by extension). `--list` 
   https://learn.microsoft.com/en-us/style-guide/top-10-tips-style-voice
 - [GitHub alerts]: GitHub Docs, Basic writing and formatting syntax, Alerts.
   https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax
-- [WP:AISTYLE], [WP:AIMARKUP], [WP:CONCLUSION]: Wikipedia, "Signs of AI writing", sections Style, Markup
+- [WP:AISTYLE], [WP:AIMARKUP], [WP:CONCLUSION]: Wikipedia, "Signs of AI writing", the WikiProject AI Cleanup list of what editors clean up, sections Style, Markup
   irregularities and the summary paragraph. https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing
 - [Orwell]: "Politics and the English Language", rule 5; see `standards.md`.

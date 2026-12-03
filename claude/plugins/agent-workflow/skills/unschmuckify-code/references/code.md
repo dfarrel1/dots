@@ -1,10 +1,10 @@
-# Code: catalog of LLM coding habits
+# Code: catalog of shoddy code by LLM agents
 
 **Receiver:** the next maintainer, who reads the code without the conversation that produced it.
 
 This file is for finished code about to be committed or reviewed. It does not apply to code still in progress.
 
-Each entry names one habit, shows an example, says why it costs the maintainer, and gives the rewrite. The heading
+Each entry names one defect, shows an example, says what breaks or what it costs the maintainer, and gives the rewrite. The heading
 id is the rule id that `scripts/check-code` prints. **FAIL** means the checker blocks the code; **WARN** means the
 checker asks for a second look; **manual** means no pattern finds it reliably, so the writer checks it by reading.
 Examples marked *(transcript)* are code Claude wrote in this operator's sessions, with names removed. A line

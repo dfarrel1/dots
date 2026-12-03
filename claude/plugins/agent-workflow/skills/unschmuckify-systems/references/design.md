@@ -5,8 +5,8 @@ the chosen design, why it beats the alternatives, and what it costs to operate.
 
 Each entry uses the format of `catalog.md`. The heading id is the rule id that `scripts/check-design` prints.
 FAIL means the checker blocks the document; WARN asks for a second look; manual means a reviewer checks it by
-reading. Formatting habits (bold everywhere, a heading per sentence, emoji headings) are in `documents.md`;
-run `check-doc` and `check-design` on a design document. Sentence-level habits, including the decision menu and
+reading. Shoddy formatting (bold everywhere, a heading per sentence, emoji headings) are in `documents.md`;
+run `check-doc` and `check-design` on a design document. Shoddy sentences, including the decision menu and
 the vague safety concern in a message, are in `catalog.md`. Examples marked *(transcript)* are from design
 documents agents wrote in this operator's sessions, with names removed.
 
