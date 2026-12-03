@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Regression fixture for hooks/context-cap.sh: past the context cap the session is told,
+# once, to write its handoff. Hermetic: a temp HOME and fixture transcripts.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; PLUGIN_ROOT="$(cd "$HERE/../.." && pwd)"
+HOOK="$PLUGIN_ROOT/hooks/context-cap.sh"
+W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
+export HOME="$W/home"; mkdir -p "$HOME/.claude/lens"
+unset AGENT_CONTEXT_CAP
+FAILS=0; PASSES=0
+expect() { local what="$1"; shift; if "$@"; then PASSES=$((PASSES+1)); else FAILS=$((FAILS+1)); echo "FAIL: $what" >&2; fi; }
+DATE="$(date +%Y-%m-%d)"
+
+# transcript <file> <input> <cache_read> <cache_creation> [<sidechain input>]: two main assistant
+# messages (the newest has the given usage) and, when given, a later sidechain message.
+transcript() {
+  python3 - "$@" <<'PY'
+import json, sys
+f, i, r, c = sys.argv[1], *map(int, sys.argv[2:5])
+side = int(sys.argv[5]) if len(sys.argv) > 5 else None
+u = lambda i, r, c: {"input_tokens": i, "cache_read_input_tokens": r, "cache_creation_input_tokens": c, "output_tokens": 50}
+with open(f, "w") as o:
+    o.write(json.dumps({"type": "assistant", "message": {"id": "m1", "usage": u(1, 1000, 1)}}) + "\n")
+    o.write(json.dumps({"type": "user", "message": {"content": "go"}}) + "\n")
+    o.write(json.dumps({"type": "assistant", "message": {"id": "m2", "usage": u(i, r, c)}}) + "\n")
+    if side is not None:
+        o.write(json.dumps({"type": "assistant", "isSidechain": True, "message": {"id": "s1", "usage": u(side, 0, 0)}}) + "\n")
+PY
+}
+run() { # run <session> <transcript> <event> [stop_hook_active]
+  printf '{"session_id":"%s","transcript_path":"%s","hook_event_name":"%s","cwd":"%s","stop_hook_active":%s}' \
+    "$1" "$2" "$3" "$W" "${4:-false}" | "$HOOK"
+}
+LINE() { echo "context is $1k: write your handoff to ~/.claude/handoffs/$2-$DATE.md now; the keeper restarts you from it"; }
+
+# 1. under the cap: nothing
+transcript "$W/a.jsonl" 10 150000 5000
+expect "under 200k prints nothing" [ -z "$(run sa "$W/a.jsonl" UserPromptSubmit)" ]
+
+# 2. over the cap: the one line, from the newest main message (input + cache read + cache write)
+transcript "$W/b.jsonl" 2000 230000 8000 900000
+OUT="$(run sb "$W/b.jsonl" UserPromptSubmit)"
+expect "over 200k prints the line (got: $OUT)" [ "$OUT" = "$(LINE 240 sb)" ]
+# 3. once per session
+expect "second prompt prints nothing" [ -z "$(run sb "$W/b.jsonl" UserPromptSubmit)" ]
+expect "Stop after it fired prints nothing" [ -z "$(run sb "$W/b.jsonl" Stop)" ]
+# 4. the marker tells the keeper the session, its folder and its handoff path
+M="$HOME/.claude/session-recover/context-cap/sb.json"
+expect "marker written" [ -f "$M" ]
+expect "marker names the handoff and folder" python3 -c "
+import json,sys; d=json.load(open('$M'))
+sys.exit(0 if d['handoff']=='$HOME/.claude/handoffs/sb-$DATE.md' and d['cwd']=='$W' and d['tokens']==240000 and d['session']=='sb' else 1)"
+
+# 5. Stop: the line as a block reason, so the session acts on it before it stops
+OUT="$(run sc "$W/b.jsonl" Stop)"
+expect "Stop blocks with the line (got: $OUT)" python3 -c "
+import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d=={'decision':'block','reason':sys.argv[2]} else 1)" "$OUT" "$(LINE 240 sc)"
+# 6. Stop that is already continuing because of a Stop hook: nothing, and nothing recorded
+expect "stop_hook_active prints nothing" [ -z "$(run sd "$W/b.jsonl" Stop true)" ]
+expect "stop_hook_active records nothing" [ ! -f "$HOME/.claude/session-recover/context-cap/sd.json" ]
+
+# 7. a sidechain message (a subagent) is not the session's context
+transcript "$W/c.jsonl" 10 100000 0 900000
+expect "sidechain usage ignored" [ -z "$(run se "$W/c.jsonl" UserPromptSubmit)" ]
+
+# 8. configurable: AGENT_CONTEXT_CAP sets the threshold (k or plain tokens), off disables
+expect "AGENT_CONTEXT_CAP=100k fires at 100k" [ "$(AGENT_CONTEXT_CAP=100k run sf "$W/c.jsonl" UserPromptSubmit)" = "$(LINE 100 sf)" ]
+expect "AGENT_CONTEXT_CAP=300000 holds at 240k" [ -z "$(AGENT_CONTEXT_CAP=300000 run sg "$W/b.jsonl" UserPromptSubmit)" ]
+expect "AGENT_CONTEXT_CAP=off disables" [ -z "$(AGENT_CONTEXT_CAP=off run sh "$W/b.jsonl" UserPromptSubmit)" ]
+echo '{"context_cap": "100k"}' > "$HOME/.claude/lens/config.json"
+expect "context_cap in the lens config" [ "$(run si "$W/c.jsonl" UserPromptSubmit)" = "$(LINE 100 si)" ]
+rm "$HOME/.claude/lens/config.json"
+
+# 9. never fails a prompt: no transcript, bad input
+expect "missing transcript prints nothing" [ -z "$(run sj "$W/none.jsonl" UserPromptSubmit)" ]
+expect "bad JSON exits 0 quietly" [ -z "$(echo 'not json' | "$HOOK" 2>&1)" ]
+
+# 10. wired for UserPromptSubmit and Stop
+for ev in UserPromptSubmit Stop; do
+  expect "wired on $ev" python3 -c "
+import json,sys; d=json.load(open('$PLUGIN_ROOT/hooks/hooks.json'))
+sys.exit(0 if any('context-cap.sh' in h['command'] for e in d['hooks']['$ev'] for h in e['hooks']) else 1)"
+done
+
+echo "context-cap: $PASSES passed, $FAILS failed"
+[ "$FAILS" -eq 0 ]
