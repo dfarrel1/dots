@@ -86,7 +86,7 @@ for rid in cg.RULES:
     expect(rid in entries, f"rule {rid} has no '### {rid}' entry in design.md")
 for rid, sev in entries.items():
     expect(rid in cg.RULES or sev == "manual", f"design.md entry {rid} is neither a rule nor manual")
-expect(10 <= len(entries) <= 16, f"design.md has {len(entries)} entries, expected 10 to 16")
+expect(10 <= len(entries) <= 20, f"design.md has {len(entries)} entries, expected 10 to 20")
 
 # 3. design.md passes check-design, check-doc and the prose checker; fixtures carry no prose FAIL.
 expect(not [h for h in hits_of(REF) if h[1] == cg.FAIL], "design.md fails check-design")
@@ -148,6 +148,24 @@ big = "# T\n\n" + "".join(f"## Part {i}\n\nThe OrderService handles {i} req/s wi
 t = time.time()
 run(["-"], big)
 expect(time.time() - t < 1.0, f"2,000 lines took {time.time() - t:.2f} s")
+
+# 9. Engineering rules: severities, and what satisfies them.
+for rid, sev in (("no-failure-modes", "FAIL"), ("config-sprawl", "WARN"), ("retry-without-budget", "WARN"),
+                 ("check-theater", "WARN")):
+    expect(cg.RULES[rid][0] == sev and sev in entries.get(rid, "").upper(), f"{rid} is not {sev} in check-design and design.md")
+three = "# T\n\nLoad is 5 req/s.\n\n## A\n\nOne.\n\n## B\n\nWe will use B.\n\n## C\n\nThree.\n"
+expect("no-failure-modes" in {h[2] for h in hits_of(text=three)}, "a 3-section design with no failure section passed")
+expect("no-failure-modes" not in {h[2] for h in hits_of(text=three + "\n## Risks and rollback\n\nRedeploy the old image.\n")},
+       "a Risks and rollback section was not seen")
+expect("no-failure-modes" not in {h[2] for h in hits_of(text="# T\n\nLoad is 5 req/s.\n")}, "a one-paragraph note was held to it")
+r1 = "# T\n\nLoad is 5 req/s.\n\nThe client retries on error.\n"
+expect("retry-without-budget" in {h[2] for h in hits_of(text=r1)}, "an unbounded retry was not flagged")
+expect("retry-without-budget" not in {h[2] for h in hits_of(text=r1.replace("on error", "up to 3 times with backoff"))},
+       "a bounded retry was flagged")
+h1 = "# T\n\nLoad is 5 req/s.\n\nThe `/health` endpoint returns 200.\n"
+expect("check-theater" in {h[2] for h in hits_of(text=h1)}, "an always-200 health check was not flagged")
+expect("check-theater" not in {h[2] for h in hits_of(text=h1.replace("returns 200", "runs SELECT 1 and returns 200"))},
+       "a health check that queries the database was flagged")
 
 if failures:
     print("\n".join("FAIL " + f for f in failures))

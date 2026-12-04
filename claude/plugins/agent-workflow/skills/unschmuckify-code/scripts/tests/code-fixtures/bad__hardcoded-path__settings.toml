@@ -1,0 +1,3 @@
+[logging]
+dir = "/home/pi/logs"
+level = "info"

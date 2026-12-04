@@ -144,6 +144,71 @@ with tempfile.TemporaryDirectory() as d:
     expect(len([l for l in run(["--all", p]).stdout.splitlines() if l.startswith(p) and " WARN " in l]) == 24, "--all did not show all")
     expect(elapsed < 1.0, f"2,000 lines took {elapsed:.2f} s")
 
+# 8. Engineering rules: each has a bad fixture, the stated severity, and the file types a directory scan must read.
+ENG = {"test-weakening": "FAIL", "sleep-in-test": "WARN", "retry-masking": "WARN", "silent-fallback": "FAIL",
+       "unpinned-version": "FAIL", "hardcoded-path": "FAIL", "env-assumption": "WARN", "always-ok-check": "WARN",
+       "copied-and-diverged": "WARN"}
+for rid, sev in ENG.items():
+    expect(rid in entries and sev in entries[rid].upper(), f"code.md entry {rid} is not marked {sev}")
+    fx = [n for n in bad if n.split("__")[1] == rid]
+    expect(fx, f"no bad fixture for {rid}")
+    got = {h[1] for n in fx for h in hits_of(os.path.join(FIXTURES, n)) if h[2] == rid}
+    expect(sev in got, f"{rid} never reported as {sev} on its fixtures (got {sorted(got)})")
+real_eng = [n for n in bad if n.split("__")[1] in ENG and ".transcript." in n]
+expect(len(real_eng) >= 8, f"only {len(real_eng)} transcript fixtures for the engineering rules")
+with tempfile.TemporaryDirectory() as d:
+    os.makedirs(os.path.join(d, ".github", "workflows"))
+    files = {"Dockerfile": "FROM node:latest\n", "requirements.txt": "flask\n", "package.json": '{"dependencies": {"a": "*"}}\n',
+             "Cargo.toml": '[dependencies]\nserde = "*"\n', "pyproject.toml": '[tool.poetry.dependencies]\nx = "*"\n',
+             os.path.join(".github", "workflows", "ci.yml"): "jobs:\n  t:\n    steps:\n      - uses: actions/checkout@main\n",
+             "settings.json": '{"log": "/home/alice/logs"}\n'}
+    for name, body in files.items():
+        open(os.path.join(d, name), "w").write(body)
+    res = cc.check_files(cc.collect([d]))
+    for name in files:
+        got = {h[2] for h in res.get(os.path.join(d, name), [])}
+        expect(got & {"unpinned-version", "hardcoded-path"}, f"directory scan did not check {name}: {sorted(got)}")
+    # a byte-for-byte copy is skipped; a copy with a changed constant is flagged across files
+    src = open(os.path.join(FIXTURES, "bad__copied-and-diverged__exporters.py")).read().split("\n\n\ndef export_refunds")[0]
+    open(os.path.join(d, "a.py"), "w").write(src + "\n")
+    open(os.path.join(d, "b.py"), "w").write(src + "\n")
+    res = cc.check_files([(d, os.path.join(d, "a.py")), (d, os.path.join(d, "b.py"))])
+    expect(not any(h[2] == "copied-and-diverged" for hs in res.values() for h in hs), "a byte-for-byte copy was flagged")
+    open(os.path.join(d, "b.py"), "w").write(src.replace("1.2", "1.3") + "\n")
+    res = cc.check_files([(d, os.path.join(d, "a.py")), (d, os.path.join(d, "b.py"))])
+    expect(any(h[2] == "copied-and-diverged" for h in res[os.path.join(d, "b.py")]), "a diverged copy was not flagged")
+    # a conditional skip is fine; an unconditional one fails
+    p = os.path.join(d, "x_test.go")
+    open(p, "w").write("func TestA(t *testing.T) {\n\tif testing.Short() {\n\t\tt.Skip(\"slow\")\n\t}\n}\n")
+    expect(not hits_of(p), f"a conditional t.Skip was flagged: {hits_of(p)}")
+    open(p, "w").write("func TestA(t *testing.T) {\n\tt.Skip(\"flaky\")\n}\n")
+    expect("test-weakening" in {h[2] for h in hits_of(p)}, "an unconditional t.Skip was not flagged")
+
+# 9. The CI template blocks on FAIL: one path variable, no continue-on-error, actionlint clean when installed.
+CI = os.path.join(SKILL, "ci", "unschmuckify-code.yml")
+expect(os.path.isfile(CI), "ci/unschmuckify-code.yml is missing")
+if os.path.isfile(CI):
+    y = open(CI, encoding="utf-8").read()
+    expect(re.search(r"^\s+CHECK_CODE:\s*\S+", y, re.M), "the CI template does not set CHECK_CODE")
+    expect("continue-on-error" not in y.split("\nname:", 1)[-1], "the CI template has continue-on-error, so it cannot block")
+    expect(not [h for h in hits_of(CI) if h[1] == cc.FAIL], "the CI template fails check-code itself")
+    import shutil
+    if shutil.which("actionlint"):
+        r = subprocess.run(["actionlint", CI], capture_output=True, text=True)
+        expect(r.returncode == 0, "actionlint fails on the CI template:\n" + r.stdout + r.stderr)
+
+# 10. silent-fallback: a default that can reach a real system FAILs; a local or placeholder default WARNs.
+def sev_of(name, rid):
+    return {h[1] for h in hits_of(os.path.join(FIXTURES, name)) if h[2] == rid}
+expect(sev_of("bad__silent-fallback__database-url.py", "silent-fallback") == {cc.FAIL}, "a prod default did not FAIL")
+expect(sev_of("bad__silent-fallback__registry.sh", "silent-fallback") == {cc.FAIL}, "a non-local URL default did not FAIL")
+expect(sev_of("bad__silent-fallback__local-default.py", "silent-fallback") == {cc.WARN}, "a localhost default did not WARN")
+for v, want in (("postgresql://app@db.prod.example.com/app", True), ("https://registry.acme-cloud.io", True),
+                ("production", True), ("eu-prod-1", True), ("postgresql://localhost/app_dev", False),
+                ("http://127.0.0.1:8080", False), ("https://api.example.com", False), ("http://db.test:5432", False),
+                ("redis://[::1]:6379", False), ("us-east-1", False), ("products", False), ("10.0.0.1", False)):
+    expect(cc.prod_default(v) is want, f"prod_default({v!r}) is not {want}")
+
 if failures:
     print("\n".join("FAIL " + f for f in failures))
     print(f"test_check_code: {len(failures)} failure(s), {len(bad) + len(good)} fixtures")

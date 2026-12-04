@@ -33,3 +33,11 @@ services was rejected because no requirement needs independent deploys at this s
 
 One server at $80 a month, the existing database backups, and two alerts: error rate over 1% for 5 minutes, and
 p99 over 300 ms for 10 minutes.
+
+## Failure modes and rollback
+
+| Part that fails | What users see | How we know | What we do |
+|---|---|---|---|
+| Postgres down | Pages return 503 | `/healthz` runs `SELECT 1`; the 1% error alert pages | Fail over to the standby; 5 minutes of writes at most are lost |
+| Email worker stuck | Notifications arrive late | Jobs older than 10 minutes page the on-call engineer | Restart the worker; jobs stay in the table |
+| Bad deploy | Errors on new pages | Error-rate alert within 5 minutes | Redeploy the previous image; migrations are additive only |
