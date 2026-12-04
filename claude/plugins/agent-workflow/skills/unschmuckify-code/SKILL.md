@@ -9,7 +9,7 @@ Engineering defects first, judged by what breaks: a failure that passes silently
 production default, a test skipped to go green, a sleep that hides a race, a dependency that changes under you, a
 path that exists only on one laptop. Then code that explains itself badly or carries machinery nothing uses.
 
-Checker: `scripts/check-code FILE|DIR` (Python standard library, no model call, milliseconds; prints only its hits,
+Checker: `scripts/check-code FILE|DIR` (Node.js or the `unschmuckify` binary, no model call, milliseconds; prints only its hits,
 exit 1 on any FAIL). It reads source files and also CI YAML, Dockerfiles, requirements files, pyproject.toml,
 package.json, Cargo.toml and config files. Run it once on the finished work (`UNSCHMUCKIFY=final-only`, the
 default; `off` skips it). Fix only the flagged lines, run it once more, ship. The shared procedure is in the
@@ -36,4 +36,4 @@ Go proverbs; PEP 20. Quoted, with links, in the Sources section of the catalog.
 
 ## Tests
 
-`python3 scripts/tests/test_check_code.py`
+`cargo test -p unschmuckify` in the foremain-lite repository runs the tests over this skill's `scripts/tests/` fixtures.

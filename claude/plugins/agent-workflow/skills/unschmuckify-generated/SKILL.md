@@ -24,8 +24,8 @@ A line carrying `unschmuck-ok: <rule-id>` is exempt from that rule, for text tha
 
 ## CI check (optional)
 
-Copy `ci/unschmuckify-pr.yml` to `.github/workflows/`, copy `scripts/check-generated` into the repository, and
-set `CHECK_GENERATED` at the top of the workflow to its path. It reports without blocking; the comment at the top
+Copy `ci/unschmuckify-pr.yml` to `.github/workflows/`, copy `scripts/check-generated`, `run.mjs` and
+`unschmuckify.wasm.gz` into the repository, and set `CHECK_GENERATED` at the top of the workflow to its path. It reports without blocking; the comment at the top
 says how to make it required.
 
 ## Files
@@ -33,7 +33,7 @@ says how to make it required.
 | File | What it holds |
 |---|---|
 | `scripts/check-generated` | The checker. `--list` prints every rule and threshold; `--strict` fails on warnings; exit 1 on FAIL. Also runs the prose checker of `unschmuckify-writing` unless `--no-prose`. |
-| `scripts/tests/test_check_generated.py` | Tests over `scripts/tests/fixtures/`, most of them real PRs, commits and bus lines with names removed. |
+| `scripts/tests/fixtures/` | Test fixtures, most of them real PRs, commits and bus lines with names removed; `cargo test -p unschmuckify` runs them. |
 | `references/catalog.md` | One entry per rule: a real example, why it costs the reader, the rewrite, the source. |
 | `references/standards.md` | Keep a Changelog, Conventional Commits, Google, the Linux kernel, GitHub and cbea.ms, quoted and mapped to rules. |
 | `ci/unschmuckify-pr.yml` | GitHub Actions template that checks PR bodies and CHANGELOG.md. |

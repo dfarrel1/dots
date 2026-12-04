@@ -5,7 +5,7 @@ description: "Use when building or reviewing a user interface, web page, HTML re
 
 # Unschmuckify: UI and illustration
 
-Pages and figures that decorate instead of inform. Checker: `scripts/check-page FILE.html|FILE.svg` (Python standard library, no model call, milliseconds; prints only its
+Pages and figures that decorate instead of inform. Checker: `scripts/check-page FILE.html|FILE.svg` (Node.js or the `unschmuckify` binary, no model call, milliseconds; prints only its
 hits, exit 1 on any FAIL). Run it once on the finished work (`UNSCHMUCKIFY=final-only`, the default; `off` skips it). Fix only the
 flagged lines, run it once more, ship. The shared procedure is in the `unschmuckify` router skill.
 
@@ -17,6 +17,7 @@ flagged lines, run it once more, ship. The shared procedure is in the `unschmuck
 
 Each rule id has an entry with a bad example, the reason, the fix and its source in `references/ui.md, references/illustrations.md, references/data.md`. Open
 it only for a hit whose hint is not enough.
+
 
 ## Read by hand
 
@@ -30,4 +31,4 @@ Tufte, The Visual Display of Quantitative Information; Nielsen Norman Group usab
 
 ## Tests
 
-`python3 scripts/tests/test_check_page.py`
+`cargo test -p unschmuckify` in the foremain-lite repository runs the tests over this skill's `scripts/tests/` fixtures.

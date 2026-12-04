@@ -2,8 +2,9 @@
 # job on any FAIL: a swallowed error, a skipped test, a default that hides a missing setting, an unpinned
 # dependency, a hardcoded home path. WARN lines are printed and do not fail the job.
 #
-# Install: copy this file to .github/workflows/unschmuckify-code.yml, copy scripts/check-code into the
-# repository, and set CHECK_CODE below to its path. It needs only python3, which the runner has.
+# Install: copy this file to .github/workflows/unschmuckify-code.yml, copy check-code, run.mjs and
+# unschmuckify.wasm.gz from the skill's scripts/ into one folder of the repository, and set CHECK_CODE below to
+# the path of check-code there. It needs only Node.js, which the runner has.
 #
 # Make it required: after one run, add the "check-code" check to the branch protection rule or ruleset of the
 # default branch (Settings > Rules > Rulesets > Require status checks to pass). The job never uses
@@ -42,4 +43,4 @@ jobs:
             echo "no added or changed files"
             exit 0
           fi
-          xargs -0 python3 "$CHECK_CODE" --all < "$RUNNER_TEMP/changed"
+          xargs -0 "$CHECK_CODE" --all < "$RUNNER_TEMP/changed"

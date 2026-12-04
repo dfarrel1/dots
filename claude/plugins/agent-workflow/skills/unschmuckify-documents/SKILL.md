@@ -5,7 +5,7 @@ description: "Use when structuring or reviewing the layout of a document a perso
 
 # Unschmuckify: documents
 
-Document structure that hides the content: fragments for prose, bold for emphasis everywhere, headings in place of paragraphs, and summaries that repeat the document. Checker: `scripts/check-doc FILE` (Python standard library, no model call, milliseconds; prints only its
+Document structure that hides the content: fragments for prose, bold for emphasis everywhere, headings in place of paragraphs, and summaries that repeat the document. Checker: `scripts/check-doc FILE` (Node.js or the `unschmuckify` binary, no model call, milliseconds; prints only its
 hits, exit 1 on any FAIL). Run it once on the finished work (`UNSCHMUCKIFY=final-only`, the default; `off` skips it). Fix only the
 flagged lines, run it once more, ship. The shared procedure is in the `unschmuckify` router skill.
 
@@ -17,6 +17,7 @@ flagged lines, run it once more, ship. The shared procedure is in the `unschmuck
 
 Each rule id has an entry with a bad example, the reason, the fix and its source in `references/documents.md`. Open
 it only for a hit whose hint is not enough.
+
 
 ## Read by hand
 
@@ -30,4 +31,4 @@ Google developer documentation style guide (lists, headings, tables, text format
 
 ## Tests
 
-`python3 scripts/tests/test_check_doc.py`
+`cargo test -p unschmuckify` in the foremain-lite repository runs the tests over this skill's `scripts/tests/` fixtures.
