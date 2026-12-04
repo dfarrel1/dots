@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Run the daily inchworm doctrine review unattended: collect, then a model run with judgment.
+
+Usage: inchworm-review-run [--config ~/.config/inchworm-review/config.json] [--hours 24] [--dry-run]
+
+The config is the collector's sources file plus these keys (all optional but notify_to):
+
+  "out_dir": "~/inbox/inchworm-review",
+  "notify_to": "session:<coordinator id>",          abus --to target for the delivery line
+  "bus": "goat",
+  "accounts_file": "~/inbox/accounts.md",           a table "| name | NN% | ..." of week use
+  "accounts": {"default": "", "army": "~/.claude-acct-army"},   name -> CLAUDE_CONFIG_DIR ("" = default)
+  "ceiling_pct": 90,
+  "max_turns": 80,
+  "timeout_min": 50,
+  "workdir": "~"                                    where the model run starts
+
+Checklist (inchworm skill, unattended runs): the question is the skill's; the collector is the
+probe that it can run; turn and time caps are set; it writes only its out_dir and posts to the bus;
+it never merges, deploys or deletes; stop it with `systemctl --user stop inchworm-review`.
+"""
+import argparse, datetime as dt, json, os, re, shutil, subprocess, sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SKILL = os.path.join(HERE, "..", "skills", "inchworm-review", "SKILL.md")
+INCHWORM = os.path.join(HERE, "..", "skills", "inchworm", "SKILL.md")
+
+
+def x(p):
+    return os.path.expanduser(p) if p else p
+
+
+def pick_account(cfg):
+    accts = cfg.get("accounts") or {}
+    if not accts:
+        return None, "no accounts configured; using the environment as is"
+    ceiling = cfg.get("ceiling_pct", 90)
+    used = {}
+    try:
+        for line in open(x(cfg.get("accounts_file", "~/inbox/accounts.md"))):
+            m = re.match(r"\|\s*([\w.-]+)\s*\|\s*(\d+)%", line)
+            if m:
+                used[m.group(1)] = int(m.group(2))
+    except OSError:
+        pass
+    room = sorted((used.get(n, 100), n) for n in accts if used.get(n, 100) < ceiling)
+    if not room:
+        return None, f"every account at or over {ceiling}% ({used}); not running"
+    pct, name = room[0]
+    return name, f"account {name} at {pct}%"
+
+
+def bus(cfg, level, msg):
+    if shutil.which("abus") and cfg.get("notify_to"):
+        subprocess.run(["abus", level, "--bus", cfg.get("bus", "goat"), "--topic", "inchworm-review",
+                        "--to", cfg["notify_to"], msg], capture_output=True, timeout=60)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default="~/.config/inchworm-review/config.json")
+    ap.add_argument("--hours", type=float, default=24)
+    ap.add_argument("--dry-run", action="store_true", help="collect and print the prompt; no model run")
+    a = ap.parse_args()
+    cfg_path = x(a.config)
+    cfg = json.load(open(cfg_path))
+    out = x(cfg.get("out_dir", "~/inbox/inchworm-review"))
+    os.makedirs(out, exist_ok=True)
+    date = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    bundle = os.path.join(out, f"bundle-{date}.md")
+    subprocess.run([sys.executable, "-I", os.path.join(HERE, "inchworm-review-collect"), "--config", cfg_path,
+                    "--hours", str(a.hours), "--out", bundle], check=True)
+    prev = sorted(f for f in os.listdir(out) if re.fullmatch(r"\d{4}-\d\d-\d\d\.md", f) and f != f"{date}.md")
+    prev_md = os.path.join(out, prev[-1]) if prev else "none yet"
+    html, md = os.path.join(out, f"{date}.html"), os.path.join(out, f"{date}.md")
+    prompt = f"""You are running the daily inchworm doctrine review, unattended, on {os.uname().nodename}.
+Read {os.path.realpath(INCHWORM)} and then {os.path.realpath(SKILL)}, and follow the second one exactly.
+The bundle of the last {a.hours:g} hours is {bundle}. You may read the records it points to (job folders,
+transcripts, files) to confirm a finding; quote what you measured. The previous review is {prev_md}.
+Write {html} and {md}. Enforced fixes: open a pull request and do not merge it; anything larger is a
+tracked item posted on the bus (abus info --bus {cfg.get('bus', 'goat')} --to <owner>). Never merge, deploy,
+delete outside {out}, or message a person. When both files exist, post exactly one line:
+abus info --bus {cfg.get('bus', 'goat')} --topic inchworm-review --to {cfg.get('notify_to', '')} "INCHWORM REVIEW {date} ready on {os.uname().nodename}: {html} -- publish it as an artifact and put the link on the overview page. Top habit: <one sentence>"
+Then stop."""
+    if a.dry_run:
+        print(prompt)
+        return
+    name, why = pick_account(cfg)
+    env = dict(os.environ)
+    if name is None and cfg.get("accounts"):
+        bus(cfg, "warn", f"INCHWORM REVIEW {date} did not run: {why}. Bundle: {bundle}")
+        sys.exit(2)
+    if name is not None:
+        d = x(cfg["accounts"][name])
+        if d:
+            env["CLAUDE_CONFIG_DIR"] = d
+        else:
+            env.pop("CLAUDE_CONFIG_DIR", None)
+    log = os.path.join(out, f"run-{date}.log")
+    print(f"{why}; log {log}", flush=True)
+    with open(log, "w") as lf:
+        try:
+            p = subprocess.run(["claude", "-p", prompt, "--permission-mode", "bypassPermissions",
+                                "--max-turns", str(cfg.get("max_turns", 80))],
+                               stdout=lf, stderr=subprocess.STDOUT, env=env, cwd=x(cfg.get("workdir", "~")),
+                               timeout=60 * cfg.get("timeout_min", 50))
+            rc = p.returncode
+        except subprocess.TimeoutExpired:
+            rc = "timeout"
+    if not (os.path.exists(html) and os.path.exists(md)):
+        bus(cfg, "warn", f"INCHWORM REVIEW {date} FAILED on {os.uname().nodename} (exit {rc}, {why}): "
+                         f"no page written. Log {log}, bundle {bundle}.")
+        sys.exit(1)
+    print(f"wrote {html} and {md} (exit {rc})")
+
+
+if __name__ == "__main__":
+    main()
