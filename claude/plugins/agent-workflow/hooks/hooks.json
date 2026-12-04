@@ -1,5 +1,5 @@
 {
-  "description": "agent-workflow: always-on guards and temp-space sweeping (destructive git, container VM launch, agent references in commits), cold start and title rule; worktree guards, session bus, handoff nudges and tracker context only in repos with .claude/agent-workflow.yaml",
+  "description": "agent-workflow: always-on guards and temp-space sweeping (destructive git, container VM launch, agent references in commits, long foreground sleep loops), cold start and title rule; worktree guards, session bus, handoff nudges and tracker context only in repos with .claude/agent-workflow.yaml",
   "hooks": {
     "PreToolUse": [
       {
@@ -20,6 +20,10 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/pretooluse-agent-reference-guard.sh\""
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/pretooluse-wait-in-turn-guard.sh\""
           }
         ]
       },
