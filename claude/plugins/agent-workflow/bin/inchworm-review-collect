@@ -20,7 +20,17 @@ The config names the sources, so nothing machine-specific lives here:
 {date} is today's UTC date. A source that fails is reported as failed and the
 bundle is still written: a missing input is a finding, not a reason to stop.
 """
-import argparse, collections, datetime as dt, glob, hashlib, json, os, re, subprocess, sys, time
+import argparse
+import collections
+import datetime as dt
+import glob
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
 
 NOW = time.time()
 
@@ -134,7 +144,7 @@ def src_transcripts(s, since):
                 continue
         except OSError:
             continue
-        pending, cmds, last_ts, gaps, first_ts, cwd, title = {}, [], None, [], None, "", ""
+        pending, cmds, last_ts, gaps, first_ts, cwd = {}, [], None, [], None, ""
         try:
             fh = open(path, encoding="utf-8", errors="replace")
         except OSError:
@@ -239,7 +249,7 @@ def main():
     a = ap.parse_args()
     cfg = json.load(open(os.path.expanduser(a.config)))
     since = NOW - a.hours * 3600
-    parts = [f"# Inchworm review bundle", "",
+    parts = ["# Inchworm review bundle", "",
              f"Window {iso(since)} to {iso(NOW)} on {os.uname().nodename}. Collected, not judged.", ""]
     for s in cfg["sources"]:
         t = time.time()

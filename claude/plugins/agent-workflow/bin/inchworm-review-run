@@ -19,7 +19,14 @@ Checklist (inchworm skill, unattended runs): the question is the skill's; the co
 probe that it can run; turn and time caps are set; it writes only its out_dir and posts to the bus;
 it never merges, deploys or deletes; stop it with `systemctl --user stop inchworm-review`.
 """
-import argparse, datetime as dt, json, os, re, shutil, subprocess, sys
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SKILL = os.path.join(HERE, "..", "skills", "inchworm-review", "SKILL.md")
