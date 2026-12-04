@@ -65,6 +65,19 @@ RULES = {
                         "add one diagram that shows where the data flows"),
     "big-bang-rewrite": ("WARN", "rewrite from scratch, big bang, replace the whole system at once",
                          "replace one part at a time behind the working system"),
+    "no-failure-modes": ("FAIL", "a design of 3 or more sections (or 25 or more lines of text) with no section on "
+                         "failure modes, risks, what breaks, rollback or recovery",
+                         "add a section: each part that can fail, what the user sees, how it is detected, and how "
+                         "to roll back"),
+    "config-sprawl": ("WARN", "a configuration or settings section that lists more than 8 knobs and gives no "
+                      "reason for any default", "keep the knobs a deployment changes today; state why each default "
+                      "is what it is"),
+    "retry-without-budget": ("WARN", "retries named as the way to handle failure with no count, backoff, budget or "
+                             "deadline in the same sentence", "state the attempts, the backoff with jitter, and what "
+                             "happens after the last one"),
+    "check-theater": ("WARN", "a health check that returns 200 or OK, records logged and skipped, or a dashboard, "
+                      "with nothing that checks real work or alerts", "say what the check exercises and who is "
+                      "paged, at what threshold"),
 }
 
 UNITS = re.compile(
@@ -95,6 +108,29 @@ NOT_NAMES = {"micro", "web", "cloud", "managed", "the", "a", "an", "each", "ever
 REWRITE = re.compile(r"\b(?:rewrit\w+|rebuild\w*|re-?architect\w*|replac\w+)\b[^.\n]{0,40}\bfrom scratch\b|"
                      r"(?<![\w-])big[- ]bang(?![\w-])|\b(?:replace|rewrite|migrate) (?:the )?(?:entire|whole) (?:system|platform|"
                      r"stack|codebase)\b[^.\n]{0,30}\b(?:at once|in one (?:go|release|step))\b", re.I)
+
+
+FAILURE_HEAD = re.compile(r"\bfail\w*|\brisks?\b|\brollback\b|\broll(?:ing)? back\b|\bwhat (?:breaks|can go wrong)\b|"
+                          r"\brecover\w*|\boutages?\b|\bdegrad\w*|\bdisaster\b|\bblast radius\b|\bmitigations?\b|"
+                          r"\bincidents?\b|\berror handling\b|\bfallback\b|\bthreat model\b", re.I)
+CONFIG_HEAD = re.compile(r"\b(?:config\w*|settings|parameters|flags|knobs|tunables|environment variables|env vars)\b",
+                         re.I)
+KNOB = re.compile(r"^(?:\|\s*)?(?:`[^`]+`|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b|--[a-z][\w-]+|[a-z]+(?:[._][a-z0-9]+)+\b)")
+DEFAULT_WHY = re.compile(r"\bdefaults?\b[^.\n]*\b(?:because|since|so that|measured|matches|chosen|from the|based on)\b|"
+                         r"\b(?:because|since|so that|measured)\b[^.\n]*\bdefaults?\b", re.I)
+RETRY = re.compile(r"\b(?:retr(?:y|ies|ied|ying)|re-?tries)\b", re.I)
+RETRY_BOUND = re.compile(r"\b(?:backoff|back off|back-off|jitter|budget|deadline|circuit breaker|at most|up to|once|"
+                         r"twice|\d+|one|two|three|four|five|ten|times|idempotent)\b", re.I)
+THEATER = [
+    (re.compile(r"(?:/health\w*|/ready\w*|health ?check\w*)[^.\n]{0,60}\breturns? (?:a |an )?(?:200|ok\b|\"ok\"|`ok`|"
+                r"success)", re.I),
+     re.compile(r"\b(?:queries|query|select|runs?|calls?|pings?|checks? (?:the|that|whether)|connects?|verif\w+|"
+                r"database|fails? (?:if|when))\b", re.I)),
+    (re.compile(r"\b(?:logged and (?:skipped|ignored|dropped)|log(?:s|ged)? (?:it |them |the error )?and "
+                r"(?:continue|carry on|move on|skip)s?)\b", re.I),
+     re.compile(r"\b(?:alert\w*|pages?|paged|count\w*|metric\w*|threshold|dead[- ]letter|quarantin\w*)\b", re.I)),
+    (re.compile(r"\bdashboards?\b", re.I), re.compile(r"\b(?:alert\w*|pages?|paged|threshold|on-?call|SLO)\b", re.I)),
+]
 
 
 def has_diagram(lines):
@@ -218,6 +254,43 @@ def check_design(lines):
     if not numbers and prose:
         hit(prose[0], WARN, "requirements-without-numbers", "no number with a unit in the document",
             per_line=False)
+
+    # no-failure-modes: a design of real size with no section on what breaks
+    heads = [ln for ln in lines if ln.kind == "heading" and ln.level >= 2]
+    textlines = [ln for ln in prose if ln.kind != "heading"]
+    if (len(heads) >= 3 or len(textlines) >= 25) and not any(FAILURE_HEAD.search(cd.heading_text(h)) for h in heads) \
+            and not any(re.match(r"^(?:\*\*)?(?:failure modes?|risks?|rollback|what breaks)\b", ln.text, re.I)
+                        for ln in prose):
+        first = next((ln for ln in lines if ln.kind == "heading"), prose[0] if prose else None)
+        if first is not None:
+            hit(first, FAIL, "no-failure-modes", f"{len(heads)} sections, none on failure, risk or rollback",
+                per_line=False)
+
+    # config-sprawl
+    for k, ln in enumerate(lines):
+        if ln.kind == "heading" and CONFIG_HEAD.search(cd.heading_text(ln)) and not OPTIONS.match(cd.heading_text(ln)):
+            body, _ = cd.subtree(lines, k)
+            knobs = [x for x in body if x.kind in ("bullet", "table")
+                     and KNOB.match(re.sub(r"^\s*(?:[-*+]|\d+\.)\s+", "", x.raw).strip())]
+            if len(knobs) > 8 and not DEFAULT_WHY.search("\n".join(x.text for x in body)):
+                hit(ln, WARN, "config-sprawl", f"{len(knobs)} settings, no reason for any default")
+
+    # retry-without-budget
+    for ln in prose:
+        for sent in re.split(r"(?<=[.!?])\s+", ln.text):
+            m = RETRY.search(sent)
+            if m and not RETRY_BOUND.search(sent) and not sent.rstrip().endswith("?"):
+                hit(ln, WARN, "retry-without-budget", sent.strip()[:60])
+                break
+
+    # check-theater
+    for ln in prose:
+        for claim, real in THEATER:
+            src = ln.raw.replace("`", "")
+            m = claim.search(src)
+            if m and not real.search(src):
+                hit(ln, WARN, "check-theater", m.group(0))
+                break
 
     # big-bang-rewrite
     for ln in prose:

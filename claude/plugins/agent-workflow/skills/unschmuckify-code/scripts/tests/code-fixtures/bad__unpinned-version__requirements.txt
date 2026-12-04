@@ -1,0 +1,5 @@
+requests
+flask>=2.0
+gunicorn
+git+https://github.com/example/tool.git@main#egg=tool
+psycopg==3.2.3

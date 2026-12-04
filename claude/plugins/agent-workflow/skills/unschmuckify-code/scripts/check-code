@@ -2,7 +2,9 @@
 """Check source code for the LLM coding habits in references/code.md.
 
 Usage:
-  check-code FILE|DIR [FILE|DIR ...]   Python is read with ast; js/ts/go/rs/sh/java/kt/swift/rb/c/zig by pattern
+  check-code FILE|DIR [FILE|DIR ...]   Python is read with ast; js/ts/go/rs/sh/java/kt/swift/rb/c/zig by pattern;
+                                       also CI YAML, Dockerfile, requirements*.txt, pyproject.toml, package.json,
+                                       Cargo.toml and config files (.json .toml .ini .cfg .conf .env)
   check-code --strict FILE|DIR         treat warnings as failures too
   check-code --all FILE|DIR            print every WARN (by default at most 10 are shown)
   check-code --list                    print every rule: id, severity, fix hint
@@ -51,6 +53,15 @@ HINTS = {
     "filler-docstring": "say what it takes, returns and raises",
     "decorated-log": "plain text with the numbers: log.info(\"import started: %d files\", n)",
     "vague-error": "say what failed, on which input, and what the reader can do about it",
+    "test-weakening": "fix the code or the test; a skip, a loosened assert or a step that cannot fail ships the defect",
+    "sleep-in-test": "wait for the condition (poll it with a deadline, or await the event), not for a fixed time",
+    "retry-masking": "find why the call fails; if a retry stays, cap it, back off and log the cause of each attempt",
+    "silent-fallback": "fail when the setting or the result is missing; a default belongs in one place, stated",
+    "unpinned-version": "pin an exact version (==, a tag with a digest, a commit SHA) and update it on purpose",
+    "hardcoded-path": "derive the path (home dir, repo root, an argument or an env var) instead of one machine's",
+    "env-assumption": "use the portable form, or check the platform (uname) before the GNU- or BSD-only flag",
+    "always-ok-check": "make the check exercise what it reports on (query the database, call the dependency)",
+    "copied-and-diverged": "keep one copy and pass the difference as a parameter, or say why the copies must differ",
 }
 
 
@@ -75,8 +86,27 @@ LANG = {".py": "py", ".js": "c", ".jsx": "c", ".ts": "c", ".tsx": "c", ".mjs": "
         ".zig": "c", ".sh": "sh", ".bash": "sh", ".zsh": "sh", ".rb": "sh"}
 
 
+LOCKFILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "cargo.lock", "poetry.lock", "pipfile.lock",
+             "composer.lock", "gemfile.lock", "go.sum", "uv.lock"}
+CONFIG_EXT = {".json", ".toml", ".ini", ".cfg", ".conf", ".env", ".properties"}
+
+
 def lang_of(path, head):
-    ext = os.path.splitext(path)[1].lower()
+    base = os.path.basename(path).lower()
+    ext = os.path.splitext(base)[1]
+    if base in LOCKFILES:
+        return None
+    if re.search(r"(?:^|[_.-])requirements[\w.-]*\.(?:txt|in)$", base):
+        return "req"
+    for name, kind in (("pyproject.toml", "pyproject"), ("cargo.toml", "cargo"), ("package.json", "npm")):
+        if base == name or base.endswith(("_" + name, "." + name, "-" + name)):
+            return kind
+    if base in ("dockerfile", "containerfile") or base.startswith("dockerfile.") or base.endswith(".dockerfile"):
+        return "docker"
+    if ext in (".yml", ".yaml"):
+        return "yaml"
+    if ext in CONFIG_EXT or base.startswith(".env"):
+        return "config"
     if ext in LANG:
         return LANG[ext]
     if not ext and head.startswith("#!"):
@@ -463,10 +493,19 @@ def check_function(fn, tree, test_file, hit):
             hit(fn.lineno, WARN, "hollow-test", f"def {fn.name}: no assertion")
         elif patches >= 3:
             hit(fn.lineno, WARN, "hollow-test", f"def {fn.name}: {patches} patches")
-    for d in fn.decorator_list:
+    check_decorators(fn, hit)
+
+
+def check_decorators(node, hit):
+    for d in node.decorator_list:
         src = ast.unparse(d) if hasattr(ast, "unparse") else ""
         if re.search(r"\b(?:mark\.skip|unittest\.skip|skip)\b(?!if)", src) and "skipif" not in src.lower():
-            hit(d.lineno, WARN, "silenced-test", "@" + src[:40])
+            hit(d.lineno, FAIL, "test-weakening", "@" + src[:40])
+        elif re.search(r"\bmark\.xfail\b", src) and not re.search(r"strict\s*=\s*True", src):
+            hit(d.lineno, WARN, "silenced-test", "@" + src[:40] + " (not strict)")
+        elif re.search(r"\b(?:mark\.flaky|flaky|retry|retrying)\b", src) and getattr(node, "name", "").startswith(
+                ("test", "Test")):
+            hit(d.lineno, WARN, "retry-masking", "@" + src[:40])
 
 
 def _constructed(v):
@@ -511,8 +550,6 @@ C_RULES = [
     ("print-debug", WARN, re.compile(
         r"\bconsole\.log\(\s*(?:['\"`](?:debug|here|>>>|xxx|===)|\w+\s*\))|^\s*debugger;|"
         r"\bfmt\.Print\w*\(\s*\"(?:debug|DEBUG|here|>>>)|\bdbg!\(", re.M | re.I), None),
-    ("silenced-test", WARN, re.compile(
-        r"\b(?:it|test|describe)\.skip\(|\bx(?:it|describe)\(|\bt\.Skip\w*\(|#\[ignore\]|@Disabled\b|@Ignore\b"), None),
 ]
 VAGUE = re.compile(
     r"(?:raise \w+|throw new \w+|errors\.New|fmt\.Errorf|log\.\w+|logger\.\w+|console\.error|print|echo)\s*\(?\s*f?"
@@ -562,6 +599,538 @@ def _shell_cmd(seg):
     return seg.split()[0] if seg.split() else ""
 
 
+# ---------------------------------------------------------------- engineering defects: what breaks
+
+KEYNAME = re.compile(r"(?:^|_)(?:URL|URI|HOST|HOSTNAME|ENDPOINT|KEY|TOKEN|SECRET|PASSWORD|ENV|ENVIRONMENT|REGION|DSN|"
+                     r"BUCKET|DATABASE|DB)$")
+TESTY = re.compile(r"\b(?:tests?|pytest|unittest|jest|vitest|mocha|playwright|cypress|go test|cargo test|tox|nox|lint|"
+                   r"eslint|ruff|flake8|pylint|mypy|pyright|tsc|shellcheck|actionlint|checks?|clippy|vet|"
+                   r"golangci-lint|rspec|phpunit|ctest|bats|coverage|smoke|e2e|verify|validate|repro|conformance|integration)\b", re.I)
+HEALTH_PATH = r"/(?:health|healthz|healthcheck|health-check|ready|readyz|livez|live)"
+PLATFORM_CHECK = re.compile(r"\buname\b|\$OSTYPE|\bOSTYPE\b|[Dd]arwin|\bgsed\b|\bgdate\b|\bgreadlink\b|\bgstat\b")
+HOME_PATH = re.compile(r"(?<![\w$.~])(?:/Users/(?!Shared/)|/home/)([A-Za-z0-9_][\w.-]*)/|"
+                       r"\b[A-Za-z]:\\{1,2}Users\\{1,2}([A-Za-z0-9_][\w.-]*)\\")
+SLEEP_C = re.compile(r"\bsetTimeout\(|\bwaitForTimeout\(|(?<![\w.])(?:sleep|delay)\(|\btime\.Sleep\(|\bthread::sleep\(|"
+                     r"\bThread\.sleep\(")
+SKIP_C = re.compile(r"\b(?:it|test|describe|context)\.skip\(|(?<![\w.])x(?:it|describe|test)\(|\bt\.Skip(?:Now|f)?\(|"
+                    r"#\[ignore(?:\s*=[^\]]*)?\]|@Disabled\b|@Ignore\b")
+GNU_ONLY = [
+    (re.compile(r"\bsed\b[^|;&\n]*?\s-i\s*(?:''|\"\")"), "sed -i '' (BSD sed only)"),
+    (re.compile(r"\bsed\b[^|;&\n]*?\s-i(?=\s)(?!\s*(?:''|\"\"))"), "sed -i with no suffix (GNU sed only)"),
+    (re.compile(r"\breadlink\s+-f\b"), "readlink -f"),
+    (re.compile(r"\bdate\s+(?:-[a-zA-Z]*\s+)*(?:-d\b|--date\b)"), "date -d"),
+    (re.compile(r"\bgrep\s+(?:-\w+\s+)*-\w*P"), "grep -P"),
+    (re.compile(r"\bstat\s+(?:-\w+\s+)*-c\b"), "stat -c"),
+    (re.compile(r"\bxargs\s+(?:-\w+\s+)*-r\b"), "xargs -r"),
+    (re.compile(r"\bbase64\s+(?:-\w+\s+)*-w\s*\d"), "base64 -w"),
+    (re.compile(r"\bfind\b[^|;&\n]*\s-printf\b"), "find -printf"),
+    (re.compile(r"(?:^|[;&|(]\s*|\$\(\s*)timeout\s+\d"), "timeout (not on macOS)"),
+]
+CURL_SH = re.compile(r"\b(?:curl|wget)\b[^|\n]*?(https?://\S+)[^|\n]*\|\s*(?:sudo\s+)?(?:-E\s+)?(?:ba|z|da)?sh\b")
+UNPINNED_REF = r"(?:main|master|HEAD|head|dev|develop|development|trunk|latest|nightly|edge)"
+
+
+LOCAL_HOST = re.compile(r"(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal|"
+                        r"[\w.-]*\.(?:localhost|local|test|example|invalid)|(?:[\w.-]+\.)?example\.(?:com|net|org))$", re.I)
+
+
+def prod_default(value):
+    """A default that can reach a real system: it names prod or production, or it is a URL or DSN whose host is not
+    localhost, a loopback address, or a reserved placeholder (.example, .test, .local, .invalid, example.com)."""
+    if re.search(r"(?<![a-z])prod(?:uction)?(?![a-z])", value, re.I):
+        return True
+    m = re.match(r"[a-z][\w+.-]*://(?:[^@/\s]*@)?(\[[^\]]+\]|[^:/?#\s]+)", value.strip(), re.I)
+    return bool(m) and not LOCAL_HOST.match(m.group(1))
+
+
+def fallback_sev(value):
+    return FAIL if prod_default(value) else WARN
+
+
+def is_test_path(path):
+    """A test file: named like one (test_x.py, x_test.go, x.test.ts, x.spec.js, test-x.sh), or a source file whose
+    own folder is tests/, test/, __tests__/ or spec/."""
+    base = os.path.basename(path).lower()
+    if re.search(r"(?:^|__|_|-)test_[\w.-]*\.\w+$|_test\.\w+$|[._-](?:test|spec)\.\w+$|(?:^|__|-)test-[\w.-]*\.sh$|"
+                 r"^test\.sh$", base):
+        return True
+    parent = os.path.basename(os.path.dirname(os.path.abspath(path))).lower()
+    return parent in ("tests", "test", "__tests__", "spec") and not base.startswith(("conftest", "__init__")) \
+        and base.endswith((".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".go", ".rs", ".sh", ".rb", ".java", ".kt"))
+
+
+def _code_part(raw, lang):
+    """The line without a trailing comment, crudely."""
+    if lang in ("py", "sh", "yaml", "docker", "req", "pyproject", "cargo", "config"):
+        s = raw.lstrip()
+        if s.startswith("#"):
+            return ""
+        return re.split(r"\s#(?![!{])", raw)[0]
+    s = raw.lstrip()
+    if s.startswith(("//", "/*", "*")):
+        return ""
+    m = re.search(r"\s//", raw)
+    return raw[:m.start()] if m and _outside_quotes(raw[:m.start()]) else raw
+
+
+def check_portable(path, text, lang, hit):
+    """Rules that read any file the same way: hardcoded home paths."""
+    for n, raw in enumerate(text.splitlines(), 1):
+        code = _code_part(raw, lang)
+        for m in HOME_PATH.finditer(code):
+            hit(n, FAIL, "hardcoded-path", m.group(0))
+
+
+# --- Python
+
+
+def _const_truthy(node):
+    return isinstance(node, ast.Constant) and bool(node.value) and not isinstance(node.value, str)
+
+
+def _empty_or_literal(v):
+    """A return value that is a stand-in: a literal (not None) or an empty container."""
+    if isinstance(v, ast.Constant):
+        return v.value is not None
+    if isinstance(v, (ast.List, ast.Tuple, ast.Set)):
+        return not v.elts
+    if isinstance(v, ast.Dict):
+        return not v.keys
+    if isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id in ("dict", "list", "set", "tuple"):
+        return not v.args and not v.keywords
+    if isinstance(v, ast.Name):
+        return bool(re.match(r"(?:DEFAULT|FALLBACK)\w*$|default\w*$|fallback\w*$", v.id))
+    return False
+
+
+def _uses(nodes, name):
+    return any(isinstance(n, ast.Name) and n.id == name for s in nodes for n in ast.walk(s))
+
+
+def _env_key(call):
+    """'X' for os.environ.get('X', ...) / os.getenv('X', ...) / environ.get(...)."""
+    f = call.func
+    if not (isinstance(f, ast.Attribute) and (f.attr == "getenv" or (f.attr == "get" and _name(f.value) == "environ"))):
+        return None
+    if call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
+        return call.args[0].value
+    return None
+
+
+def check_python_eng(path, text, tree, hit):
+    test = is_test_path(path)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            check_decorators(node, hit)
+        elif isinstance(node, ast.Assert):
+            t = node.test
+            if _const_truthy(t):
+                hit(node.lineno, WARN, "test-weakening", f"assert {ast.unparse(t)}"[:40])
+            elif isinstance(t, ast.BoolOp) and isinstance(t.op, ast.Or) and any(_const_truthy(v) for v in t.values):
+                hit(node.lineno, WARN, "test-weakening", ast.unparse(node)[:50])
+        elif isinstance(node, ast.Call):
+            fname = _name(node.func) or ""
+            key = _env_key(node)
+            if key and KEYNAME.search(key.upper()) and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) \
+                    and isinstance(node.args[1].value, str) and node.args[1].value.strip():
+                hit(node.lineno, fallback_sev(node.args[1].value), "silent-fallback", ast.unparse(node)[:60])
+            if test and fname == "sleep" and not (node.args and isinstance(node.args[0], ast.Constant)
+                                                  and node.args[0].value == 0):
+                hit(node.lineno, WARN, "sleep-in-test", ast.unparse(node)[:40])
+            if test and fname in ("approx", "isclose", "allclose", "assert_allclose"):
+                for k in node.keywords:
+                    if k.arg in ("rel", "rtol") and isinstance(k.value, ast.Constant) and \
+                            isinstance(k.value.value, (int, float)) and k.value.value >= 0.1:
+                        hit(node.lineno, WARN, "test-weakening", f"{fname}(..., {k.arg}={k.value.value})")
+            if test and fname in ("assertAlmostEqual", "assertNotAlmostEqual"):
+                for k in node.keywords:
+                    if k.arg == "places" and isinstance(k.value, ast.Constant) and k.value.value in (0, 1):
+                        hit(node.lineno, WARN, "test-weakening", f"{fname}(..., places={k.value.value})")
+        elif isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or) and len(node.values) == 2:
+            a, b = node.values
+            if isinstance(a, ast.Call) and _env_key(a) and KEYNAME.search(_env_key(a).upper()) and \
+                    isinstance(b, ast.Constant) and isinstance(b.value, str) and b.value.strip():
+                hit(node.lineno, fallback_sev(b.value), "silent-fallback", ast.unparse(node)[:60])
+        elif isinstance(node, ast.ExceptHandler):
+            t = node.type
+            names = [_name(e) for e in t.elts] if isinstance(t, ast.Tuple) else [_name(t)] if t else []
+            broad = t is None or any(n in BROAD for n in names)
+            body = [s for s in node.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+            if broad and body and isinstance(body[-1], ast.Return) and body[-1].value is not None and \
+                    _empty_or_literal(body[-1].value) and all(_is_log_call(s) for s in body[:-1]):
+                label = "except:" if t is None else f"except {', '.join(n or '?' for n in names)}:"
+                hit(body[-1].lineno, FAIL, "silent-fallback", f"{label} return {ast.unparse(body[-1].value)}"[:60])
+        elif isinstance(node, (ast.For, ast.While)):
+            check_retry_loop(node, test, hit)
+        elif isinstance(node, ast.If) and isinstance(node.test, ast.Compare) and any(
+                isinstance(c, ast.Constant) and isinstance(c.value, str) and re.fullmatch(HEALTH_PATH + r"/?", c.value)
+                for c in node.test.comparators) and len(node.body) == 1 and isinstance(node.body[0], ast.Return) \
+                and node.body[0].value is not None and _literalish(node.body[0].value):
+            path_ = next(c.value for c in node.test.comparators if isinstance(c, ast.Constant))
+            hit(node.lineno, WARN, "always-ok-check", f"{path_}: returns {ast.unparse(node.body[0].value)}"[:60])
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if test and node.name.startswith("test"):
+                for s in node.body:
+                    if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) and \
+                            (_name(s.value.func) in ("skipTest",) or (
+                                _name(s.value.func) == "skip" and _name(getattr(s.value.func, "value", None)) == "pytest")):
+                        hit(s.lineno, FAIL, "test-weakening", ast.unparse(s.value)[:40])
+            check_health_handler(node, hit)
+
+
+def check_retry_loop(loop, test, hit):
+    tries = [s for s in loop.body if isinstance(s, ast.Try)]
+    for tr in tries:
+        for h in tr.handlers:
+            raises = any(isinstance(n, ast.Raise) for s in h.body for n in ast.walk(s))
+            if raises:
+                continue
+            if test:
+                hit(loop.lineno, WARN, "retry-masking", "a loop that retries on an exception, in a test")
+                return
+            exits = any(isinstance(n, (ast.Break, ast.Return)) for s in tr.body + tr.orelse for n in ast.walk(s))
+            logged = any(_is_log_call(s) for s in h.body)
+            used = h.name and _uses(h.body, h.name)
+            if exits and not logged and not used:
+                hit(loop.lineno, WARN, "retry-masking", "retry loop that drops the cause of each failure")
+                return
+
+
+def _literalish(v):
+    if isinstance(v, ast.Constant):
+        return True
+    if isinstance(v, (ast.List, ast.Tuple, ast.Set)):
+        return all(_literalish(e) for e in v.elts)
+    if isinstance(v, ast.Dict):
+        return all(k is None or _literalish(k) for k in v.keys) and all(_literalish(x) for x in v.values)
+    if isinstance(v, ast.Attribute):          # status.HTTP_200_OK, HTTPStatus.OK
+        return bool(re.match(r"HTTP_200|OK$", v.attr))
+    if isinstance(v, ast.Call) and _name(v.func) in ("jsonify", "JSONResponse", "Response", "PlainTextResponse",
+                                                     "HttpResponse", "JsonResponse", "make_response", "dict"):
+        return all(_literalish(a) for a in v.args) and all(_literalish(k.value) for k in v.keywords)
+    return False
+
+
+def check_health_handler(fn, hit):
+    for d in fn.decorator_list:
+        if isinstance(d, ast.Call) and d.args and isinstance(d.args[0], ast.Constant) and \
+                isinstance(d.args[0].value, str) and re.fullmatch(HEALTH_PATH + r"/?", d.args[0].value):
+            body = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+            if len(body) == 1 and isinstance(body[0], ast.Return) and body[0].value is not None and \
+                    _literalish(body[0].value):
+                hit(fn.lineno, WARN, "always-ok-check", f"{d.args[0].value}: returns {ast.unparse(body[0].value)}"[:60])
+
+
+# --- other languages, by pattern
+
+
+def _balanced(text, i):
+    """Index just past the parenthesis group that opens at text[i] == '('."""
+    depth = 0
+    for j in range(i, min(len(text), i + 2000)):
+        c = text[j]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return -1
+
+
+HANDLER_WORDS = {"res", "req", "w", "r", "c", "ctx", "next", "request", "response", "reply", "async", "function",
+                 "func", "return", "send", "json", "status", "sendStatus", "end", "WriteHeader", "Write", "String",
+                 "JSON", "Fprint", "Fprintln", "Fprintf", "fmt", "http", "StatusOK", "ResponseWriter", "Request",
+                 "byte", "ok", "true", "Context", "gin", "H", "code", "body", "text", "type", "set", "header",
+                 "Header", "_", "err", "Ok", "HttpResponse", "Response", "new", "await", "e", "echo", "NoContent",
+                 "StatusNoContent", "writeHead", "write", "Set", "Content", "Type", "application", "plain"}
+
+
+def check_patterns_eng(path, text, lang, hit):
+    lines = text.splitlines()
+    test = is_test_path(path)
+    if lang == "c":
+        for n, raw in enumerate(lines, 1):
+            code = _code_part(raw, lang)
+            if not code.strip():
+                continue
+            m = re.search(r"\b(?:it|test|describe)\.only\(|(?<![\w.])f(?:it|describe)\(\s*['\"`]", code)
+            if m and _outside_quotes(code[:m.start()]):
+                hit(n, WARN, "silenced-test", m.group(0).rstrip("'\"` "))
+            m = SKIP_C.search(code)
+            if m and _outside_quotes(code[:m.start()]):
+                bare_call = re.search(r"\b(?:t\.Skip\w*|test\.skip)\(\s*(?:\)|['\"`][^'\"`]*['\"`]\s*\))", code) and \
+                    not re.search(r"\btest\.skip\(\s*['\"`][^'\"`]*['\"`]\s*,", code)
+                prev = next((lines[k].strip() for k in range(n - 2, -1, -1) if lines[k].strip()), "")
+                if not (bare_call and (re.match(r"(?:\}\s*)?(?:if|else)\b", prev) or re.search(r"\bif\b", code))):
+                    hit(n, FAIL, "test-weakening", m.group(0))
+            if re.search(r"\bassert!?\(\s*true\s*\)|\bassert\.ok\(\s*true\s*\)|\bexpect\(\s*true\s*\)\.to(?:Be|Equal)\(\s*true",
+                         code):
+                hit(n, WARN, "test-weakening", code.strip()[:40])
+            if test and SLEEP_C.search(code):
+                hit(n, WARN, "sleep-in-test", SLEEP_C.search(code).group(0) + "...")
+            m = re.search(r"\bjest\.retryTimes\(|\bthis\.retries\(\s*[1-9]|\bretries\s*:\s*[1-9]", code)
+            if m and (test or "config" in os.path.basename(path).lower() or "jest" in m.group(0) or "this" in m.group(0)):
+                hit(n, WARN, "retry-masking", m.group(0))
+            for m in re.finditer(r"process\.env(?:\.([A-Z][A-Z0-9_]*)|\[\s*['\"]([A-Z][A-Z0-9_]*)['\"]\s*\])\s*"
+                                 r"(?:\|\||\?\?)\s*(['\"`])([^'\"`]+)\3", code):
+                if KEYNAME.search(m.group(1) or m.group(2)):
+                    hit(n, fallback_sev(m.group(4)), "silent-fallback", m.group(0))
+            m = re.search(r"env::var\(\s*\"([A-Z][A-Z0-9_]*)\"\s*\)\s*\.unwrap_or(?:_else)?\((?:[^\"\n]*\"([^\"\n]*)\")?", code)
+            if m and KEYNAME.search(m.group(1)):
+                hit(n, fallback_sev(m.group(2) or ""), "silent-fallback", m.group(0)[:60])
+        # multi-line patterns
+        lit = r"(?:\[\s*\]|\{\s*\}|\(\s*\{\s*\}\s*\)|['\"`][^'\"`\n]*['\"`]|-?\d+(?:\.\d+)?|true|false|null|undefined)"
+        for m in re.finditer(r"\bcatch\s*(?:\(\s*\w*(?:\s*:\s*\w+)?\s*\))?\s*\{\s*return\s+" + lit + r"\s*;?\s*\}", text):
+            hit(line_of(text, m.start()), FAIL, "silent-fallback", re.sub(r"\s+", " ", m.group(0))[:60])
+        for m in re.finditer(r"\.catch\(\s*(?:\(\s*\w*\s*\)|\w+)\s*=>\s*(?:\[\s*\]|\(\s*\{\s*\}\s*\)|-?\d+|"
+                             r"['\"`][^'\"`\n]*['\"`]|true|false)\s*\)", text):
+            hit(line_of(text, m.start()), FAIL, "silent-fallback", re.sub(r"\s+", " ", m.group(0))[:60])
+        for m in re.finditer(r"if\s+err\s*!=\s*nil\s*\{\s*return\s+(?:\"\"|0|false|\[\]\w+\{\}|\w+\{\})\s*,\s*nil\s*\}",
+                             text):
+            hit(line_of(text, m.start()), FAIL, "silent-fallback", re.sub(r"\s+", " ", m.group(0))[:60])
+        for m in re.finditer(r"\bexpect\(", text):
+            if text[max(0, m.start() - 9):m.start()].rstrip().endswith(("function", "def", "fn")):
+                continue
+            end = _balanced(text, m.end() - 1)
+            if end < 0:
+                continue
+            after = text[end:end + 40].lstrip()
+            if not after.startswith((".", ")", ",", "?")) and "\n" not in text[m.start():end][:0]:
+                hit(line_of(text, m.start()), WARN, "test-weakening", re.sub(r"\s+", " ", text[m.start():end])[:40]
+                    + " (no matcher)")
+        for m in re.finditer(r"(?:\.(?:get|route|all|use|head)|\bHandleFunc|\bHandle|\bGET|\bhandle)\(\s*['\"`]"
+                             + HEALTH_PATH + r"/?['\"`]\s*,", text):
+            start = text.rfind("(", 0, m.end())
+            end = _balanced(text, start)
+            if end < 0:
+                continue
+            handler = text[m.end():end - 1]
+            rest = re.sub(r"(['\"`])(?:\\.|(?!\1).)*\1|\b\d+\b", " ", handler)
+            words_left = {w for w in re.findall(r"[A-Za-z_]\w*", rest)} - HANDLER_WORDS
+            if not words_left and re.search(r"200|StatusOK|ok|OK|send|json|Write|NoContent", handler):
+                hit(line_of(text, m.start()), WARN, "always-ok-check",
+                    re.sub(r"\s+", " ", text[m.start():end])[:60])
+    if lang == "sh":
+        platform = PLATFORM_CHECK.search(text)
+        for n, raw in enumerate(lines, 1):
+            code = _code_part(raw, lang)
+            if not code.strip():
+                continue
+            if not platform:
+                for rx, label in GNU_ONLY:
+                    if rx.search(code):
+                        hit(n, WARN, "env-assumption", label)
+                        break
+            if test and re.match(r"\s*sleep\s+[\d.]+", code):
+                hit(n, WARN, "sleep-in-test", code.strip()[:40])
+            for m in re.finditer(r"\$\{([A-Z][A-Z0-9_]*):?-([^}]+)\}", code):
+                if KEYNAME.search(m.group(1)) and m.group(2).strip() not in ('""', "''"):
+                    hit(n, fallback_sev(m.group(2).strip("\"'")), "silent-fallback", m.group(0))
+            m = CURL_SH.search(code)
+            if m and not re.search(r"/v?\d+\.\d+|[0-9a-f]{40}", m.group(1)):
+                hit(n, WARN, "unpinned-version", m.group(0))
+            if re.search(r"\buntil\b[^;\n]*;\s*do\s+sleep\b", code):
+                hit(n, WARN, "retry-masking", code.strip()[:50])
+            m = re.match(r"\s*(?:for \w+ in (?:\{\d+\.\.\d+\}|\$\(seq [^)]*\)|(?:\d+\s+)+\d+)|while true)\s*;\s*do\b", code)
+            if m:
+                block = []
+                for k in range(n, min(n + 10, len(lines))):
+                    block.append(lines[k])
+                    if re.match(r"\s*done\b", lines[k]):
+                        break
+                b = "\n".join(block)
+                if re.search(r"\bbreak\b", b) and re.search(r"\bsleep\b", b) and not re.search(
+                        r"\becho\b|\bprintf\b|\blog\w*\b|>&2", b):
+                    hit(n, WARN, "retry-masking", code.strip()[:50])
+
+
+# --- configuration, CI and dependency files
+
+
+def _step_block(lines, i):
+    """The YAML list item that holds line i: from its '- ' line to the next item at the same indent."""
+    ind = len(lines[i]) - len(lines[i].lstrip())
+    start = i
+    for k in range(i, -1, -1):
+        s = lines[k]
+        if re.match(r"\s*-\s", s) and len(s) - len(s.lstrip()) < ind:
+            start = k
+            break
+        if s.strip() and len(s) - len(s.lstrip()) < ind - 2 and not re.match(r"\s*-\s", s):
+            start = k
+            break
+    sind = len(lines[start]) - len(lines[start].lstrip())
+    end = len(lines)
+    for k in range(start + 1, len(lines)):
+        s = lines[k]
+        if s.strip() and len(s) - len(s.lstrip()) <= sind:
+            end = k
+            break
+    return "\n".join(lines[start:end])
+
+
+def check_config(path, text, lang, hit):
+    lines = text.splitlines()
+    if lang == "yaml":
+        for n, raw in enumerate(lines, 1):
+            code = _code_part(raw, lang)
+            if not code.strip():
+                continue
+            if re.search(r"^\s*continue-on-error\s*:\s*true\b", code):
+                block = _step_block(lines, n - 1)
+                if TESTY.search(re.sub(r"continue-on-error", "", block)):
+                    hit(n, FAIL, "test-weakening", "continue-on-error: true on a test or check step")
+                else:
+                    hit(n, WARN, "always-ok-check", "continue-on-error: true: this step cannot fail the job")
+            for m in re.finditer(r"\|\|\s*(?:true|:|exit 0)(?=\s*(?:$|;|\)|&&|\||[\"']))", code):
+                cmd = _shell_cmd(code[:m.start()].split(":", 1)[-1] if re.match(r"\s*-?\s*run\s*:", code)
+                                 else code[:m.start()])
+                seg = code[:m.start()]
+                if TESTY.search(seg):
+                    hit(n, FAIL, "test-weakening", f"{cmd} ... || true")
+                elif cmd and cmd not in BENIGN:
+                    hit(n, WARN, "always-ok-check", f"{cmd} ... || true: this command cannot fail the step")
+            if re.search(r"--reruns\b|--retries\s+[1-9]|--retry\s+[1-9]|\bpytest-rerunfailures\b", code) and \
+                    TESTY.search(code):
+                hit(n, WARN, "retry-masking", code.strip()[:50])
+            m = re.search(r"\bpytest\b.*?(?:-k\s+['\"]?not\b|--deselect\b)", code)
+            if m:
+                hit(n, WARN, "test-weakening", m.group(0)[:50])
+            m = re.match(r"\s*-?\s*uses\s*:\s*['\"]?([^\s'\"#@]+)@" + UNPINNED_REF + r"\b", code)
+            if m:
+                hit(n, FAIL, "unpinned-version", code.strip().lstrip("- ")[:60])
+            m = re.match(r"\s*-?\s*(?:uses\s*:\s*['\"]?docker://|image\s*:\s*['\"]?)([^\s'\"#]+?):latest\b", code)
+            if m:
+                hit(n, FAIL, "unpinned-version", code.strip().lstrip("- ")[:60])
+            m = CURL_SH.search(code)
+            if m and not re.search(r"/v?\d+\.\d+|[0-9a-f]{40}", m.group(1)):
+                hit(n, WARN, "unpinned-version", m.group(0))
+            if re.search(r"\bsleep\s+\d", code) and TESTY.search(code):
+                hit(n, WARN, "sleep-in-test", code.strip()[:40])
+    elif lang == "docker":
+        stages = set()
+        for n, raw in enumerate(lines, 1):
+            code = _code_part(raw, lang)
+            m = re.match(r"\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", code, re.I)
+            if m:
+                img, alias = m.group(1), m.group(2)
+                if alias:
+                    stages.add(alias.lower())
+                if img.lower() in stages or img == "scratch" or img.startswith("$") or "@sha256:" in img:
+                    continue
+                tag = img.rsplit("/", 1)[-1].partition(":")[2]
+                if tag == "latest":
+                    hit(n, FAIL, "unpinned-version", f"FROM {img}")
+                elif not tag:
+                    hit(n, FAIL, "unpinned-version", f"FROM {img} (no tag means :latest)")
+                continue
+            m = CURL_SH.search(code)
+            if m and not re.search(r"/v?\d+\.\d+|[0-9a-f]{40}", m.group(1)):
+                hit(n, WARN, "unpinned-version", m.group(0))
+            m = re.search(r"\bpip3?\s+install\s+((?:[^&|;\n\\])+)", code)
+            if m:
+                pkgs = [p for p in m.group(1).split() if not p.startswith(("-", ".", "/", "$")) and "==" not in p
+                        and not p.endswith((".txt", ".whl", ".tar.gz"))]
+                if pkgs and not re.search(r"\s-r\s", m.group(0)):
+                    hit(n, WARN, "unpinned-version", f"pip install {' '.join(pkgs)[:40]} (no ==)")
+    elif lang == "req":
+        for n, raw in enumerate(lines, 1):
+            code = _code_part(raw, lang).strip()
+            if not code or code.startswith("-") and not code.startswith(("-e ", "--editable")):
+                continue
+            spec = code.split(";")[0].strip()
+            m = re.search(r"git\+\S+?(?:@([\w./-]+))?(?:#|$)", spec)
+            if m:
+                ref = m.group(1)
+                if not ref or re.fullmatch(UNPINNED_REF, ref):
+                    hit(n, FAIL, "unpinned-version", spec[:60])
+                continue
+            if re.match(r"[A-Za-z0-9]", spec) and "===" not in spec and "==" not in spec and "@" not in spec:
+                hit(n, WARN, "unpinned-version", spec[:60] + " (no ==)")
+    elif lang in ("pyproject", "cargo"):
+        for n, raw in enumerate(lines, 1):
+            code = _code_part(raw, lang)
+            m = re.search(r"""^\s*["']?[\w.-]+["']?\s*=\s*["']\*["']|\bversion\s*=\s*["']\*["']|"""
+                          r"""\bbranch\s*=\s*["']""" + UNPINNED_REF + r"""["']|["'][\w.\[\],-]+\s*\*["']""", code)
+            if m:
+                hit(n, FAIL, "unpinned-version", code.strip()[:60])
+    elif lang == "npm":
+        try:
+            import json
+            data = json.loads(text)
+        except ValueError:
+            data = {}
+        lock = any(os.path.exists(os.path.join(os.path.dirname(os.path.abspath(path)), f))
+                   for f in ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "npm-shrinkwrap.json", "bun.lockb"))
+        for sect in ("dependencies", "devDependencies", "optionalDependencies"):
+            deps = data.get(sect) if isinstance(data, dict) else None
+            if not isinstance(deps, dict):
+                continue
+            for name, ver in deps.items():
+                if not isinstance(ver, str):
+                    continue
+                n = next((i for i, l in enumerate(lines, 1) if f'"{name}"' in l and ":" in l), 1)
+                v = ver.strip()
+                if v in ("*", "latest", "", "x", "next") or re.search(r"#(?:" + UNPINNED_REF + r")$", v) or (
+                        re.match(r"(?:github:|git\+|git://|https://github\.com/)", v) and "#" not in v):
+                    hit(n, FAIL, "unpinned-version", f'"{name}": "{v}"')
+                elif sect == "devDependencies" and not lock and re.match(r"[\^~>]", v):
+                    hit(n, WARN, "unpinned-version", f'"{name}": "{v}" with no lockfile')
+
+
+# --- copied-and-diverged: the same 8 lines in two places, literals aside
+
+DUP_WINDOW = 8
+TRIVIAL = re.compile(r"^(?:[\W_]*|else\s*:?|try\s*:|finally\s*:|return|pass|break|continue|end|fi|done|esac|then|do|"
+                     r"\}\s*else\s*\{|(?:import|from|#include|use|package|require)\b.*)$")
+
+
+def _norm_line(raw):
+    s = raw.strip()
+    if not s or s.startswith(("#", "//", "/*", "*", "--")):
+        return None
+    s = re.sub(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`[^`]*`", "S", s)
+    s = re.sub(r"(?<![\w.])\d+(?:\.\d+)?\b", "0", s)
+    return re.sub(r"\s+", " ", s)
+
+
+def check_duplicates(texts, hitters):
+    """texts: {path: (lang, text)}; hitters: {path: hit}. WARN at the second copy of any 8-line block."""
+    seen, reported, whole = {}, {}, set()
+    for path, (lang, text) in texts.items():
+        # a byte-for-byte copy of another scanned file is a vendored or synced copy, not one that diverged
+        if lang not in ("py", "c", "sh") or text in whole:
+            continue
+        whole.add(text)
+        norm = [(i, _norm_line(raw)) for i, raw in enumerate(text.splitlines(), 1)]
+        norm = [(i, s) for i, s in norm if s is not None]
+        for k in range(len(norm) - DUP_WINDOW + 1):
+            win = norm[k:k + DUP_WINDOW]
+            body = [s for _, s in win]
+            if sum(1 for s in body if not TRIVIAL.match(s) and len(s) > 6) < 6 or sum(map(len, body)) < 120:
+                continue
+            h = hash(tuple(body))
+            if h not in seen:
+                seen[h] = (path, k, win[0][0])
+                continue
+            p1, k1, line1 = seen[h]
+            if p1 == path and k - k1 < DUP_WINDOW:
+                continue
+            diag = (path, p1, k - k1)
+            if reported.get(diag) is not None and k - reported[diag] <= 1:
+                reported[diag] = k
+                continue
+            reported[diag] = k
+            if p1 == path:
+                where = f"line {line1}"
+            else:
+                tail = os.path.basename(p1) if os.path.basename(p1) != os.path.basename(path) else \
+                    os.path.join(os.path.basename(os.path.dirname(p1)), os.path.basename(p1))
+                where = f"{tail[-40:]}:{line1}"
+            hitters[path](win[0][0], WARN, "copied-and-diverged", f"{DUP_WINDOW}+ lines as {where}")
+
+
 # ---------------------------------------------------------------- driver
 
 def exempt(line_text, rid):
@@ -587,7 +1156,7 @@ def check_files(files):
                 index.add(trees[path])
             except (SyntaxError, ValueError):
                 pass
-    out = {}
+    out, hitters = {}, {}
     for path, (lang, text) in texts.items():
         lines = text.splitlines()
         hits, seen = [], set()
@@ -606,12 +1175,19 @@ def check_files(files):
         if lang == "py":
             if path in trees:
                 check_python(path, text, trees[path], index, hit)
+                check_python_eng(path, text, trees[path], hit)
             else:
                 check_comments(comments_py(text), lines, hit)
-        else:
+        elif lang in ("c", "sh"):
             check_patterns(path, text, lang, hit)
+            check_patterns_eng(path, text, lang, hit)
+        else:
+            check_config(path, text, lang, hit)
+        check_portable(path, text, lang, hit)
+        out[path], hitters[path] = hits, hit
+    check_duplicates(texts, hitters)
+    for hits in out.values():
         hits.sort(key=lambda h: (h[0], h[1] != FAIL, h[2]))
-        out[path] = hits
     return out
 
 
@@ -625,7 +1201,8 @@ def main(argv):
         return 0 if args else 2
     if args[0] == "--list":
         sev = {"swallowed-error": "FAIL/WARN", "dead-flag": "FAIL/WARN", "placeholder": "FAIL/WARN",
-               "apology-comment": "FAIL"}
+               "apology-comment": "FAIL", "test-weakening": "FAIL/WARN", "silent-fallback": "FAIL/WARN",
+               "unpinned-version": "FAIL/WARN", "hardcoded-path": "FAIL"}
         for rid in rule_ids():
             print(f"{rid}\t{sev.get(rid, 'WARN')}\t{HINTS[rid]}")
         return 0

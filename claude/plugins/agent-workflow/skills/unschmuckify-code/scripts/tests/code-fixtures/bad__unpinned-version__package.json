@@ -1,0 +1,11 @@
+{
+  "name": "invoice-app",
+  "version": "1.0.0",
+  "dependencies": {
+    "express": "*",
+    "pg": "latest"
+  },
+  "devDependencies": {
+    "eslint": "^9.0.0"
+  }
+}

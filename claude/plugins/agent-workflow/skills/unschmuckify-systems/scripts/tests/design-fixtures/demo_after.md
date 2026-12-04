@@ -28,6 +28,12 @@ We chose the jobs table over a separate queue service because it adds no server 
 load. A managed queue was the runner-up; we move to it if the rate passes 300 a second. Text messages get a
 second sender function when the first team starts.
 
+## Failure modes and rollback
+
+- Mail provider down: jobs stay in the table and send when it returns; more than 500 queued jobs pages the on-call engineer.
+- Worker crash: a claimed job's lock is released when the connection drops, so another worker sends it; a send can repeat once, so each message carries an idempotency key.
+- Rollback: turn the worker off and switch the flag back to the current sender, which reads the same events.
+
 ## Rollout
 
 The current sender keeps running. One team moves first; the rest follow after two weeks with no failed sends.

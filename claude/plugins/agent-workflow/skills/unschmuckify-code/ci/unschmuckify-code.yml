@@ -1,0 +1,45 @@
+# Runs check-code from the unschmuckify-code skill on the files a pull request adds or changes, and fails the
+# job on any FAIL: a swallowed error, a skipped test, a default that hides a missing setting, an unpinned
+# dependency, a hardcoded home path. WARN lines are printed and do not fail the job.
+#
+# Install: copy this file to .github/workflows/unschmuckify-code.yml, copy scripts/check-code into the
+# repository, and set CHECK_CODE below to its path. It needs only python3, which the runner has.
+#
+# Make it required: after one run, add the "check-code" check to the branch protection rule or ruleset of the
+# default branch (Settings > Rules > Rulesets > Require status checks to pass). The job never uses
+# continue-on-error, so a FAIL blocks the merge.
+#
+# The UNSCHMUCKIFY=off switch does not apply here: CI checks the final code.
+name: unschmuckify-code
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+env:
+  CHECK_CODE: tools/check-code   # path of check-code in this repository
+
+jobs:
+  check-code:
+    name: check-code
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Check the files this pull request changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          UNSCHMUCKIFY: "on"
+        run: |
+          git diff --name-only -z --diff-filter=ACMR "$BASE_SHA" HEAD > "$RUNNER_TEMP/changed"
+          if [ ! -s "$RUNNER_TEMP/changed" ]; then
+            echo "no added or changed files"
+            exit 0
+          fi
+          xargs -0 python3 "$CHECK_CODE" --all < "$RUNNER_TEMP/changed"

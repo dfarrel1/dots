@@ -1,0 +1,15 @@
+name: upstream-candidate
+
+on:
+  workflow_dispatch:
+
+jobs:
+  rows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "Row (record): slow subscriber"
+        if: always()
+        continue-on-error: true
+        run: CLIENT_VERSION="${CLIENTS##* }" bash ops/repro/run-slow-consumer.sh "$IMAGE" | tee /tmp/row.txt
