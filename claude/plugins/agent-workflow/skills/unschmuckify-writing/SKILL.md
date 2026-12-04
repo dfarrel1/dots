@@ -6,7 +6,7 @@ description: "Use before sentences leave for a person to read: a chat reply long
 # Unschmuckify: writing
 
 Sentences that perform instead of inform. Checker: `scripts/check FILE` (Markdown or text; `.html` is read as
-HTML; `-` reads stdin). Python standard library, no model call, milliseconds; prints only its hits and at most
+HTML; `-` reads stdin). Node.js or the `unschmuckify` binary, no model call, milliseconds; prints only its hits and at most
 10 WARN lines; exit 1 on any FAIL. Run it once on the finished text (`UNSCHMUCKIFY=final-only`, the default;
 `off` skips it), fix only the flagged lines, run it once more, ship. The shared procedure is in the
 `unschmuckify` router skill.
@@ -42,4 +42,4 @@ Open it only for a hit whose hint is not enough.
 | `references/community-complaints.md` | What 3,140 Hacker News comments complain about in shoddy AI-written text, by theme, with counts and method. |
 | `references/words.tsv`, `known-terms.tsv` | Idioms and session words to warn on; acronyms treated as known. |
 | `references/messages.md`, `briefs.md`, `terminal.md`, `commits-and-prs.md` | More shoddy writing in messages, agent briefs, CLI output and review comments. |
-| `scripts/tests/test_check.py`, `corpus.tsv` | 90 samples, 16 from agent transcripts and 22 from the Hacker News themes; run `python3 scripts/tests/test_check.py`. |
+| `scripts/tests/corpus.tsv` | 90 samples, 16 from agent transcripts and 22 from the Hacker News themes; run `cargo test -p unschmuckify` in the foremain-lite repository runs the tests over this skill's `scripts/tests/` fixtures.. |

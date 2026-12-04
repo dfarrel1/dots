@@ -45,5 +45,5 @@ A brief that says `unschmuckify: internalized` means the same as `off` for that 
 Never weaken a pattern, add an exemption marker (`unschmuck-ok: <rule-id>`) or move work into a quote to get a
 PASS. The marker is only for a line that shows a bad example on purpose, such as a catalog of bad examples.
 
-Trigger test: `python3 tests/trigger_test.py` (needs the `claude` CLI) checks that each description selects
+Trigger test: `cargo run -p unschmuckify --features dev --bin unschmuckify-dev -- trigger-test` (needs the `claude` CLI) checks that each description selects
 its own tasks in `tests/tasks.tsv` and no other subskill's.

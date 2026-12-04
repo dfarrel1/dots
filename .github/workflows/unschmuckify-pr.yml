@@ -38,7 +38,7 @@ jobs:
         run: |
           printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
           export DIFF_LINES=$((ADDITIONS + DELETIONS))
-          python3 "$CHECK_GENERATED" --kind pr "$RUNNER_TEMP/pr-body.md"
+          "$CHECK_GENERATED" --kind pr "$RUNNER_TEMP/pr-body.md"
 
       - name: Check CHANGELOG.md if this PR changes it
         continue-on-error: true
@@ -47,7 +47,7 @@ jobs:
           UNSCHMUCKIFY: "on"
         run: |
           if git diff --name-only "$BASE_SHA" HEAD | grep -qx 'CHANGELOG.md'; then
-            python3 "$CHECK_GENERATED" --kind changelog CHANGELOG.md
+            "$CHECK_GENERATED" --kind changelog CHANGELOG.md
           else
             echo "CHANGELOG.md not changed"
           fi
