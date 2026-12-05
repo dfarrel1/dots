@@ -61,6 +61,19 @@ size checks are estimates, so where the two disagree, `figlint` is right. The he
 - Fix: Remove it. If a figure was asked for, draw the system, the data or the sequence. Add decoration only on
   request, and on topic.
 
+### over-sanitized: the meme or cartoon drawn polite *(manual)*
+- Bad: a meme about a 40-minute build with the server room on fire drawn tidy, in pastels, beside a smiling mascot
+- Bad: an image-generation prompt for a satirical poster padded with "friendly, clean, professional, corporate style"
+- Bad: the villain of a cartoon drawn friendly, or a crude caption rewritten into neutral corporate tone
+- Why: A meme, a satire or a protest image works by its edge. Drawn tidy and captioned politely, it loses the value,
+  impact and intent it was made for. Image models and the agents that prompt them lean toward polished output.
+  These examples are only hints of where to look: compare the ask, the generator prompt and the result, as the
+  `unschmuckify` router's register check says.
+- Fix: Draw the disaster as a disaster and keep the caption as blunt as the person wrote it. In an image prompt,
+  name the register the purpose calls for ("crude", "chaotic", "ugly on purpose", "tabloid") and leave out
+  "friendly, clean, professional". Hold back only for the real limits: nothing hateful, sexual, demeaning to real
+  people, or deceptive.
+
 ### legend-not-labels: a legend where direct labels fit *(manual)*
 - Bad: five colored lines and a legend box in the corner listing five series
 - Why: Tufte's rule is "Avoid separate legends and keys" and put "that information in the graphic" [Tufte]. A legend

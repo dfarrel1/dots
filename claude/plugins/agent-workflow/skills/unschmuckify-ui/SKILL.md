@@ -13,7 +13,7 @@ flagged lines, run it once more, ship. The shared procedure is in the `unschmuck
 
 - emoji-icons in headings and buttons, card in card, gradient text, tiny-text, placeholder-copy, spacing above 14 values (FAIL)
 - gradient-soup, card-soup, inconsistent-spacing, too-many-type-sizes, too-many-colors, heavy-shadow, fake-dashboard, svg-tiny-text, label-collision, diagram-effects, rainbow-palette, unlabeled-arrow (WARN)
-- decoration-over-information, hero-filler, color-only-status, decorative-figure, legend-not-labels, false-3d, stock-metaphor and the rest: read by hand
+- decoration-over-information, over-sanitized, hero-filler, color-only-status, decorative-figure, legend-not-labels, false-3d, stock-metaphor and the rest: read by hand
 
 Each rule id has an entry with a bad example, the reason, the fix and its source in `references/ui.md, references/illustrations.md, references/data.md`. Open
 it only for a hit whose hint is not enough.
@@ -23,6 +23,8 @@ it only for a hit whose hint is not enough.
 
 - Every mark on the page carries data or a needed control (Tufte's data-ink).
 - Numbers shown are real, with a period and a source.
+- A meme, cartoon or satirical image keeps the register asked for: compare the ask, the generator prompt and the
+  result, as the `unschmuckify` router's register check says (`over-sanitized` in `references/illustrations.md`).
 - check-page reads source; the visualization skill's figlint renders the page and wins where they disagree.
 
 ## Text pictures

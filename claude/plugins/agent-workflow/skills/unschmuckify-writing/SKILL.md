@@ -32,6 +32,8 @@ Open it only for a hit whose hint is not enough.
 3. Each sentence follows from the one before.
 4. Status matches the evidence: say what was checked and how.
 5. Every claim is finished.
+6. The register matches the ask: compare the text with the person's own words, as the `unschmuckify` router's
+   register check says (`over-sanitized` in the catalog).
 
 ## Files
 
