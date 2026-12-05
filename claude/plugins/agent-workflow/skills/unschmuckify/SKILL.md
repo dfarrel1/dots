@@ -22,6 +22,10 @@ A deliverable with several parts gets every matching subskill. A design doc gets
 writing; an HTML report gets ui, documents and writing; a PR body gets generated, which runs the writing checker
 too.
 
+## Text pictures
+
+When the work includes a text picture (ASCII art, a box diagram in Markdown, a terminal mock-up), use the `ascii-art` skill and its validator, beside the subskills above. If `ascii-art` is not installed, it is its own skill in the dots agent-workflow plugin (`/plugin install agent-workflow --marketplace dfarrel1/dots`) and `ascii-art.zip` in the foremAIn-lite release (https://github.com/dfarrel1/foremain-lite/releases/latest).
+
 ## When it runs: `UNSCHMUCKIFY`
 
 | Value | Meaning |

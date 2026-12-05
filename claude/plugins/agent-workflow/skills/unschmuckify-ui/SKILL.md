@@ -25,6 +25,10 @@ it only for a hit whose hint is not enough.
 - Numbers shown are real, with a period and a source.
 - check-page reads source; the visualization skill's figlint renders the page and wins where they disagree.
 
+## Text pictures
+
+When the work includes a text picture (ASCII art, a box diagram in Markdown, a terminal mock-up), use the `ascii-art` skill and its validator. This checker does not check the picture.
+
 ## Standards
 
 Tufte, The Visual Display of Quantitative Information; Nielsen Norman Group usability heuristics (#8 aesthetic and minimalist design) and articles on cards, icons, modals and dashboards; Apple Human Interface Guidelines; Material Design 3; WCAG 2.2 (1.1.1, 1.4.1, 1.4.3, 1.4.11). Quoted, with links, in the Sources section of the catalog.
