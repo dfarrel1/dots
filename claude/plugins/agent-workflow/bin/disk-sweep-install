@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# disk-sweep-install — write the systemd user service and 15-minute timer that run bin/disk-sweep,
+# then enable the timer. Linux with systemd only.
+#
+#   disk-sweep-install [--coordinator <session-id>] [--bus <name>] [--print]
+#
+# --coordinator  session id that gets the low-disk bus message (DISK_SWEEP_COORDINATOR); without it
+#                the warning goes to ~/.cache/disk-sweep.log only.
+# --bus          abus bus for that message (DISK_SWEEP_BUS).
+# --print        print both unit files and change nothing.
+# The service's PATH is this shell's PATH, so gh, git and abus resolve as they do here.
+# Run it again to change a setting; it overwrites both units.
+set -euo pipefail
+coord=""; bus=""; print=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --coordinator) coord="${2:?--coordinator needs a session id}"; shift 2;;
+    --bus) bus="${2:?--bus needs a name}"; shift 2;;
+    --print) print=1; shift;;
+    *) echo "disk-sweep-install: unknown argument $1" >&2; exit 2;;
+  esac
+done
+tool="$(cd "$(dirname "$0")" && pwd)/disk-sweep"
+[ -x "$tool" ] || { echo "disk-sweep-install: $tool is not executable" >&2; exit 1; }
+
+service="[Unit]
+Description=Reclaim idle cargo build output and merged worktrees
+[Service]
+Type=oneshot
+Environment=PATH=$PATH${coord:+
+Environment=DISK_SWEEP_COORDINATOR=$coord}${bus:+
+Environment=DISK_SWEEP_BUS=$bus}
+ExecStart=$tool
+"
+timer="[Unit]
+Description=disk-sweep every 15 minutes
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+[Install]
+WantedBy=timers.target
+"
+if [ "$print" = 1 ]; then
+  printf '# disk-sweep.service\n%s\n# disk-sweep.timer\n%s' "$service" "$timer"; exit 0
+fi
+dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+mkdir -p "$dir"
+printf '%s' "$service" > "$dir/disk-sweep.service"
+printf '%s' "$timer" > "$dir/disk-sweep.timer"
+systemctl --user daemon-reload
+systemctl --user enable --now disk-sweep.timer
+echo "disk-sweep timer enabled: $dir/disk-sweep.{service,timer}; log ~/.cache/disk-sweep.log"
