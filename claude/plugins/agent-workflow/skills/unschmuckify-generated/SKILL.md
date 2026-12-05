@@ -22,6 +22,10 @@ them, what to do. Detail follows for those who need it.
 pause; the CI check runs regardless. Output is hits only: every FAIL, at most 10 WARN (`--all` for the rest).
 A line carrying `unschmuck-ok: <rule-id>` is exempt from that rule, for text that shows a bad example on purpose.
 
+## Text pictures
+
+When the work includes a text picture (ASCII art, a box diagram in Markdown, a terminal mock-up), use the `ascii-art` skill and its validator. This checker does not check the picture.
+
 ## CI check (optional)
 
 Copy `ci/unschmuckify-pr.yml` to `.github/workflows/`, copy `scripts/check-generated`, `run.mjs` and

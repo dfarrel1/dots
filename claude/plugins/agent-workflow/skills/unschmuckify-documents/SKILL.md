@@ -25,6 +25,10 @@ it only for a hit whose hint is not enough.
 - A comparison of 3 or more things on 3 or more attributes is a table.
 - Each heading states what its section says.
 
+## Text pictures
+
+When the work includes a text picture (ASCII art, a box diagram in Markdown, a terminal mock-up), use the `ascii-art` skill and its validator. This checker does not check the picture.
+
 ## Standards
 
 Google developer documentation style guide (lists, headings, tables, text formatting, notices), Microsoft Writing Style Guide, Wikipedia "Signs of AI writing". Quoted, with links, in the Sources section of the catalog.
