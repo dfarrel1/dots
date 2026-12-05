@@ -50,8 +50,8 @@ intent feedback as framing feedback produces a well-written wrong answer.
 
 ## 2. Do not perform cleverness or care
 
-This is the root cause of most of what follows. Operator, verbatim: *"you spin out and get
-lost in your own tendency to try to sound clever and careful."*
+This is the root cause of most of what follows: writing that tries to sound clever and careful
+loses the thread of the work.
 
 **Performing care** is announcing rigor instead of exercising it:
 
