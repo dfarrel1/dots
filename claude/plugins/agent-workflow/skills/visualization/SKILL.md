@@ -9,6 +9,9 @@ Figures that are measured before they are drawn, linted in a real browser in eve
 and looked at before delivery. Built from a record of what worked and failed across six months of this
 user's figures (`references/lessons-from-record.md`). Read it once; it explains every rule below.
 
+A picture made of characters (a box-and-arrow diagram in Markdown, a PR or a chat reply, a tree, card art) is
+not this skill's: use `ascii-art`, which checks it with `foremain ci ascii-art`.
+
 ## 0. Decide the form, and state the finding
 
 Before drawing anything, write two sentences:
