@@ -220,6 +220,18 @@ Sources are listed at the end; standards rules are in `standards.md`.
 - The answer comes first. Microsoft: "Get to the point fast"; plain language guidelines: "Put the most important
   information at the beginning" [MS tips; PLG organize].
 
+### over-sanitized: the edge sanded off *(manual)*
+- Bad: "Fourteen sign-offs to change one line. Truly a masterpiece of efficiency. (To be fair, every step exists for a good reason and the team works hard.)"
+- Bad: "While the release process has room for improvement, it's important to note that it keeps us safe."
+- Why: When the purpose is satire, a meme, humor, blunt critique or a protest of waste, the edge carries the point.
+  An earnest caveat after the joke, balance nobody asked for, an explained punchline, or a euphemism in place of
+  the insult turns the line into corporate tone, and the reader feels nothing. The sanded line reads as fine on
+  its own, so these examples are only hints of where to look. The test is the comparison with the person's own
+  words in the `unschmuckify` router; without the ask, this cannot be checked.
+- Fix: "Fourteen sign-offs to change one line. Truly a masterpiece of efficiency." Deliver brash, rough, uncouth or
+  ironic in full when asked. Hold back only for the real limits: nothing hateful, sexual, demeaning to real people,
+  or deceptive.
+
 ## What Hacker News commenters complain about
 
 From 3,140 Hacker News comments that complain about shoddy AI-written text, collected 2026-12-03; counts per theme and

@@ -36,10 +36,33 @@ When the work includes a text picture (ASCII art, a box diagram in Markdown, a t
 
 A brief that says `unschmuckify: internalized` means the same as `off` for that agent.
 
+## Register: compare the output with the ask
+
+Satire, a meme, a joke, blunt critique, a protest of waste and a deliberately rough voice carry their point in the
+edge, and agents sand it off. The sanded version reads as fine on its own: polite, balanced, tidy, explained. It
+is wrong only next to what the person asked for, so no checker and no rule applied to the output alone can find
+it. This check is a comparison, and it needs the ask.
+
+1. Get the person's own words for the piece, verbatim, never a paraphrase. State in one line the register they ask
+   for: "brash meme, uncouth, ironic", "blunt critique", "neutral reference".
+2. Read the output against that line. Did it keep the register, or drift toward polite, balanced, tidy or
+   explained? Name each place it drifted, quoting the ask and the output side by side.
+3. For an image, compare the prompt sent to the generator with the ask (agents add "friendly, clean, professional"
+   to prompts unasked), then the result with the prompt.
+4. Without the original ask, say that this dimension cannot be checked. Never report it as passed.
+
+The signs in `unschmuckify-writing` and `unschmuckify-ui` (`over-sanitized`), such as a caveat after a joke, a
+euphemism in place of an insult or a disaster drawn tidy, are hints of where to look, never the test.
+
+When the ask is brash, rough, uncouth or ironic, deliver that register in full, with no disclaimer, softener or
+"balance". The real limits stay: nothing hateful, sexual, demeaning to real people, or deceptive. Those are the
+only reasons to hold back; a preference for politeness is not one.
+
 ## The procedure: one pass
 
 1. **Run the matching checkers once** on the finished file. They are scripts with no model call; each runs in
    milliseconds and prints only its hits (`path:line: FAIL|WARN rule-id "match" -> hint`, at most 10 WARN lines).
+   Every kind of work also gets the register comparison above, by reading, since it has no checker.
 2. **Edit only the flagged lines** at the reported line numbers. Do not re-read or re-send the whole text, and
    open a catalog entry in `references/` only when a hint is not enough.
 3. **Run the checkers once more** to confirm. A remaining FAIL gets one more line edit; there is no critique
