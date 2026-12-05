@@ -1000,7 +1000,7 @@ function flashCard(c: any): Card {
 }
 
 const FRESH_SYSTEM = `You make one small, original, nerdy terminal card about a real idea from mathematics, physics, computer science, information theory, complexity theory, dynamical systems, game theory, network theory, biology or philosophy. Prefer surprising, little-known, true ideas over famous ones. Reply with JSON only:
-{"concept": "<1-5 words>", "who": "<the person or field the idea comes from>", "line": "<one or two sentences in your own words explaining the idea. NOT a quotation: never put words in anyone's mouth>", "art": ["<2 to 7 lines, each at most 56 monospace characters, ASCII and box-drawing only, no emoji, visualizing the idea>"]}`
+{"concept": "<1-5 words>", "who": "<the person or field the idea comes from>", "line": "<one or two sentences in your own words explaining the idea. NOT a quotation: never put words in anyone's mouth>", "art": ["<2 to 7 lines, each at most 56 monospace characters, plain ASCII only (space to ~: no box-drawing, arrows, bullets, Greek or emoji), every vertical stroke in one column across lines, labels never touching a | , visualizing the idea>"]}`
 
 async function freshCard($: any): Promise<Card | null> {
   const recent = ((await $.store.get('freshRecent')) as string[] | undefined) ?? []
@@ -1011,6 +1011,8 @@ async function freshCard($: any): Promise<Card | null> {
   let o: any
   try { o = JSON.parse(res.text.slice(res.text.indexOf('{'), res.text.lastIndexOf('}') + 1)) } catch { return null }
   if (!o?.line || !Array.isArray(o.art)) return null
+  // Art that is not one column per character everywhere renders misaligned in some terminals: no card.
+  if (o.art.some((l: unknown) => !/^[\x20-\x7e]{0,56}$/.test(String(l)))) return null
   await $.store.set('freshRecent', [...recent, String(o.concept)].slice(-50))
   return { id: `a${uid()}`, kind: 'art', at: Date.now(), deck: 'fresh', art: artOf(o.art.slice(0, 7)),
     text: wrap(String(o.line)), foot: o.who ? [`after ${o.who}`] : [], caption: `✦ for fun · made fresh, not a quote · ${o.concept ?? ''}${OFF_HINT}` }
