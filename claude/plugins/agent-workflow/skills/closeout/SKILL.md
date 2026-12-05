@@ -41,7 +41,16 @@ gh pr list --state open --limit 40 --json number,title -q '.[] | "#\(.number) \(
 git -C "$R" ls-remote origin 'refs/heads/track/*'           # branches left after merge?
 git -C "$R" log origin/main --oneline -10                   # is the work in main?
 scratch-sweep report | tail -4                              # temp space per session, free disk
+DRY=1 disk-sweep                                            # this track's cargo target dir and merged worktree still on disk?
 ```
+
+This track's build output goes once its PR merges: its cargo target directory
+and its worktree. `DRY=1 disk-sweep` lists every idle cargo target and every
+worktree under `~/wt` whose PR is merged or closed; a line naming this track's
+target or worktree means it is still there. Remove it by hand (`git worktree
+remove <path>`, `rm -rf <target dir>`), or let the 15-minute timer that
+`disk-sweep-install` sets up take it once it has been idle (target 2 h,
+worktree 1 h).
 
 Before the verdict, empty this session's own temp directory (the scratchpad and
 task output under `<tmp>/claude-<uid>/<project>/<session>/`): delete assembled
@@ -67,6 +76,7 @@ Common leftovers:
 | Tracker yaml moved aside to allow a fast-forward | Confirm the repo copy exists before dropping the backup. |
 | Private keys, cert bundles, tarballs in the scratch directory | Remove. |
 | Assembled trees, clones, venvs, build output in the scratch directory | Remove; one reused directory, never a copy per attempt. |
+| This track's build output: its cargo target dir and its worktree, once its PR merged | Remove; `DRY=1 disk-sweep` lists both. |
 | Commits on `track/*` missing `[track: <name>]` | Amend; push with `--force-with-lease`. |
 
 ## 2. Prompt/response table
