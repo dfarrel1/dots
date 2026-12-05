@@ -4,9 +4,11 @@
 #
 #  1. Cargo target directories (CACHEDIR.TAG "created by cargo") under ~/wt, ~/src, ~/.cache and ~
 #     (depth 6) with no file changed in DISK_SWEEP_IDLE_MIN minutes (default 120) and not named by a
-#     running process's CARGO_TARGET_DIR. ~/.cargo, ~/.rustup and */cargo-home/* are never searched.
+#     running process's CARGO_TARGET_DIR (both compared after realpath). ~/.cargo, ~/.rustup and */cargo-home/* are never searched.
 #  2. Git worktrees directly under DISK_SWEEP_WT_DIR (default ~/wt) whose branch's pull request is
-#     MERGED or CLOSED (gh), whose tree is clean (nothing uncommitted or untracked), and with no file
+#     MERGED or CLOSED (gh), whose tree is clean (nothing uncommitted or untracked, and no ignored
+#     file but rebuildable output: target, node_modules, __pycache__, .venv, .pytest_cache, dist,
+#     build), and with no file
 #     changed in DISK_SWEEP_WT_IDLE_MIN minutes (default 60). Removed with `git worktree remove`,
 #     never --force, so a dirty tree is always kept.
 #  3. Free space under DISK_SWEEP_MIN_FREE_G (default 60) after the sweep: one bus message per hour
@@ -26,12 +28,13 @@ mkdir -p "$HOME/.cache"
 LOG=$HOME/.cache/disk-sweep.log
 say() { if [ "$DRY" = 1 ]; then echo "would $*"; else echo "$(date -u +%FT%TZ) $*" >> "$LOG"; fi; }
 
-inuse=$(cat /proc/[0-9]*/environ 2>/dev/null | tr '\0' '\n' | sed -n 's/^CARGO_TARGET_DIR=//p' | sort -u)
+inuse=$(cat /proc/[0-9]*/environ 2>/dev/null | tr '\0' '\n' | sed -n 's/^CARGO_TARGET_DIR=//p' | sort -u \
+  | while read -r t; do realpath -m "$t" 2>/dev/null; done)
 find "$WT_DIR" "$HOME/src" "$HOME/.cache" "$HOME" -xdev -maxdepth 6 -name CACHEDIR.TAG \
     -not -path '*/emb-*' -not -path "$HOME/.cargo/*" -not -path "$HOME/.rustup/*" -not -path '*/cargo-home/*' \
     2>/dev/null | sort -u | while read -r tag; do
   grep -q 'created by cargo' "$tag" 2>/dev/null || continue
-  d=$(dirname "$tag"); [ -d "$d" ] || continue
+  d=$(realpath -m "$(dirname "$tag")"); [ -d "$d" ] || continue
   printf '%s\n' "$inuse" | grep -qxF "$d" && continue
   [ -n "$(find "$d" -xdev -type f -mmin -"$IDLE_MIN" -print -quit 2>/dev/null)" ] && continue
   sz=$(du -xsh "$d" 2>/dev/null | cut -f1)
@@ -44,6 +47,11 @@ for w in "$WT_DIR"/*/; do
   case "$w" in */emb-*) continue;; esac
   b=$(git -C "$w" symbolic-ref --short -q HEAD) || continue
   [ -z "$(git -C "$w" status --porcelain 2>/dev/null | head -1)" ] || continue
+  # Plain --porcelain hides ignored files and `worktree remove` deletes them: keep the worktree
+  # unless every ignored entry is rebuildable output.
+  [ -z "$(git -C "$w" status --porcelain --ignored 2>/dev/null | sed -n 's/^!! //p' \
+      | grep -vE '^(target|node_modules|__pycache__|\.venv|\.pytest_cache|dist|build)(/|$)|/(target|node_modules|__pycache__)/?$' \
+      | head -1)" ] || { say "keep worktree $w (ignored files)"; continue; }
   [ -n "$(find "$w" -xdev -type f -mmin -"$WT_IDLE_MIN" -not -path '*/.git/*' -print -quit 2>/dev/null)" ] && continue
   st=$(cd "$w" && gh pr list --head "$b" --state all --limit 1 --json state -q '.[0].state' 2>/dev/null)
   case "$st" in MERGED|CLOSED) ;; *) continue;; esac

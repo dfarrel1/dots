@@ -29,16 +29,19 @@ mk_target "$HOME/src/busy/target"; age "$HOME/src/busy/target"
 mk_target "$HOME/.cargo/registry/x/target"; age "$HOME/.cargo/registry/x/target"
 mk_target "$HOME/src/emb-held/target"; age "$HOME/src/emb-held/target"
 mkdir -p "$HOME/src/other-cache"; printf 'Signature: 8a477f597d28d172789f06886806bc55\n# made by another tool\n' > "$HOME/src/other-cache/CACHEDIR.TAG"; age "$HOME/src/other-cache"
-CARGO_TARGET_DIR="$HOME/src/busy/target" bash -c 'exec sleep 300' & BUSY=$!
+CARGO_TARGET_DIR="$HOME/src/busy/./target/" bash -c 'exec sleep 300' & BUSY=$!
 trap 'kill "$BUSY" 2>/dev/null; rm -rf "$W"' EXIT
 
-# Worktrees: merged+clean+idle goes; dirty, open PR, fresh and emb-* stay.
-R="$HOME/src/repo"; git init -q -b main "$R"; echo a > "$R/f"
-git -C "$R" add f; git -C "$R" -c user.name=t -c user.email=t@t commit -q -m init
-for b in merged dirty open fresh emb-merged; do git -C "$R" worktree add -q -b "$b" "$HOME/wt/$b"; done
-printf 'merged MERGED\ndirty MERGED\nopen OPEN\nfresh CLOSED\nemb-merged MERGED\n' > "$W/pr-states"
+# Worktrees: merged+clean+idle goes, also with only ignored build output; dirty, an ignored .env,
+# open PR, fresh and emb-* stay.
+R="$HOME/src/repo"; git init -q -b main "$R"; echo a > "$R/f"; printf '.env\ntarget/\n' > "$R/.gitignore"
+git -C "$R" add f .gitignore; git -C "$R" -c user.name=t -c user.email=t@t commit -q -m init
+for b in merged dirty ignored-env target-only open fresh emb-merged; do git -C "$R" worktree add -q -b "$b" "$HOME/wt/$b"; done
+printf 'merged MERGED\ndirty MERGED\nignored-env MERGED\ntarget-only MERGED\nopen OPEN\nfresh CLOSED\nemb-merged MERGED\n' > "$W/pr-states"
 echo x > "$HOME/wt/dirty/untracked"
-for b in merged dirty open emb-merged; do age "$HOME/wt/$b"; done
+echo SECRET_NAME=ref > "$HOME/wt/ignored-env/.env"
+mkdir -p "$HOME/wt/target-only/target/debug"; echo o > "$HOME/wt/target-only/target/debug/out"
+for b in merged dirty ignored-env target-only open emb-merged; do age "$HOME/wt/$b"; done
 
 FAILS=0; PASSES=0
 expect() { local what="$1"; shift; if "$@"; then PASSES=$((PASSES+1)); else FAILS=$((FAILS+1)); echo "FAIL: $what" >&2; fi; }
@@ -48,7 +51,9 @@ has() { grep -qF -- "$2" <<<"$1"; }
 out="$(DRY=1 "$TOOL")"
 expect "dry run names the idle target" has "$out" "would remove target"
 expect "dry run names the merged worktree" has "$out" "$HOME/wt/merged (merged, PR MERGED)"
-expect "dry run names nothing else" [ "$(grep -c . <<<"$out")" = 2 ]
+expect "dry run names the target-only worktree" has "$out" "$HOME/wt/target-only (target-only, PR MERGED)"
+expect "dry run keeps the ignored .env worktree" has "$out" "would keep worktree $HOME/wt/ignored-env (ignored files)"
+expect "dry run names nothing else" [ "$(grep -c . <<<"$out")" = 4 ]
 expect "dry run keeps the idle target" [ -d "$HOME/src/idle/target" ]
 expect "dry run keeps the merged worktree" [ -d "$HOME/wt/merged" ]
 expect "dry run posts nothing" [ ! -e "$W/abus.calls" ]
@@ -63,6 +68,9 @@ expect "emb-* target kept" [ -d "$HOME/src/emb-held/target" ]
 expect "non-cargo cache dir kept" [ -d "$HOME/src/other-cache" ]
 expect "merged clean idle worktree removed" [ ! -e "$HOME/wt/merged" ]
 expect "worktree removed through git" bash -c "! git -C '$R' worktree list | grep -q '/wt/merged '"
+expect "worktree with an ignored .env kept" [ -f "$HOME/wt/ignored-env/.env" ]
+expect "worktree with only ignored target/ removed" [ ! -e "$HOME/wt/target-only" ]
+expect "kept worktree logged" grep -q "keep worktree .*/wt/ignored-env (ignored files)" "$HOME/.cache/disk-sweep.log"
 expect "dirty worktree kept" [ -f "$HOME/wt/dirty/untracked" ]
 expect "open-PR worktree kept" [ -d "$HOME/wt/open" ]
 expect "fresh worktree kept" [ -d "$HOME/wt/fresh" ]
