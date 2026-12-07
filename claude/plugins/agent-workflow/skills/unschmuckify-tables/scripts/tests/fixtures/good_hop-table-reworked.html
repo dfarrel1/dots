@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The hop table reworked</title>
+<style>
+body { margin: 0; font: 16px/1.5 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: #1b2118; background: #fff; }
+main { max-width: 780px; margin: 32px auto; padding: 0 16px; }
+table { border-collapse: collapse; }
+th, td { padding: 6px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid #d3d6c4; }
+th { white-space: nowrap; font-weight: 600; }
+code { font: 14px ui-monospace, Menlo, Consolas, monospace; }
+code { word-break: normal; overflow-wrap: normal; }
+@media (max-width: 600px) { .t thead { display: none; } .t tr, .t td { display: block; } .t tr { border-bottom: 1px solid #d3d6c4; padding: 6px 0; } .t td { border: 0; padding: 2px 0; } .t td::before { content: attr(data-label) ": "; font-weight: 600; } }
+</style></head><body><main>
+<p>One row per hop, in the order a request travels. Details for each hop follow the table.</p>
+<table class="t"><thead><tr><th>Hop</th><th>TLS opened by</th><th>Client certificate</th><th>Crypto</th></tr></thead><tbody>
+<tr><td data-label="Hop">1 Browser to front door</td><td data-label="TLS opened by">Traefik</td><td data-label="Client certificate">none; sign-in instead</td><td data-label="Crypto">Go <code>crypto/<wbr>tls</code></td></tr>
+<tr><td data-label="Hop">4 Program to data router</td><td data-label="TLS opened by">zenohd</td><td data-label="Client certificate">required</td><td data-label="Crypto">rustls on aws-lc-rs</td></tr>
+<tr><td data-label="Hop">5 Router to router</td><td data-label="TLS opened by">listening router</td><td data-label="Client certificate">required</td><td data-label="Crypto">rustls on aws-lc-rs</td></tr>
+<tr><td data-label="Hop">8 Administrator to machine</td><td data-label="TLS opened by">not TLS: sshd</td><td data-label="Client certificate">none; listed keys</td><td data-label="Crypto">OpenSSH</td></tr>
+</tbody></table>
+<h3>Hop 5 details</h3><p>The dialing router presents <code>connect_<wbr>certificate</code>. It is rendered only when <code>goat_<wbr>zenoh_<wbr>connect_<wbr>endpoints</code> is set.</p>
+</main></body></html>

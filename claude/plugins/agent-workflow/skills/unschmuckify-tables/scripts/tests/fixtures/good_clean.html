@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A table that follows the rules</title>
+<style>
+body { margin: 0; font: 16px/1.5 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: #1b2118; background: #fff; }
+main { max-width: 760px; margin: 32px auto; padding: 0 16px; }
+table { border-collapse: collapse; }
+th, td { padding: 6px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid #d3d6c4; }
+th { white-space: nowrap; font-weight: 600; }
+code { font: 14px ui-monospace, Menlo, Consolas, monospace; }
+.n { text-align: right; font-variant-numeric: tabular-nums; }
+code { word-break: normal; overflow-wrap: normal; }
+@media (max-width: 600px) { .t thead { display: none; } .t tr, .t td { display: block; } .t tr { border-bottom: 1px solid #d3d6c4; padding: 6px 0; } .t td { border: 0; padding: 2px 0; text-align: left; } .t td::before { content: attr(data-label) ": "; font-weight: 600; } }
+</style></head><body><main>
+<p>Round trips measured from one site, sorted by round trip, fastest first. Each route is described in the text above.</p>
+<table class="t"><thead><tr><th>Route</th><th class="n">Round trip (ms)</th><th class="n">Hops</th><th>Setting</th></tr></thead><tbody>
+<tr><td data-label="Route">Direct</td><td class="n" data-label="Round trip (ms)">12</td><td class="n" data-label="Hops">1</td><td data-label="Setting"><code>goat_<wbr>zenoh_<wbr>connect_<wbr>endpoints</code></td></tr>
+<tr><td data-label="Route">Relay</td><td class="n" data-label="Round trip (ms)">48</td><td class="n" data-label="Hops">2</td><td data-label="Setting"><code>relay_<wbr>enabled</code></td></tr>
+<tr><td data-label="Route">Satellite</td><td class="n" data-label="Round trip (ms)">610</td><td class="n" data-label="Hops">3</td><td data-label="Setting"><code>satellite_<wbr>uplink</code></td></tr>
+</tbody></table>
+<p><a href="https://example.org/routes">Route settings reference</a></p>
+</main></body></html>

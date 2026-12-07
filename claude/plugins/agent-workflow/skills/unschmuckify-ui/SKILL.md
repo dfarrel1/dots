@@ -27,6 +27,12 @@ it only for a hit whose hint is not enough.
   result, as the `unschmuckify` router's register check says (`over-sanitized` in `references/illustrations.md`).
 - check-page reads source; the visualization skill's figlint renders the page and wins where they disagree.
 
+## Tables
+
+A page or report with a table also gets `unschmuckify-tables`: its `scripts/check` renders the page at 1440, 900
+and 390 px and flags tables with too many columns for their width, paragraph cells, tall rows, code broken
+mid-word and layouts that crush on a phone.
+
 ## Text pictures
 
 When the work includes a text picture (ASCII art, a box diagram in Markdown, a terminal mock-up), use the `ascii-art` skill and its validator. This checker does not check the picture.

@@ -1,0 +1,10 @@
+#!/bin/sh
+# check: flags badly laid-out tables. HTML files and URLs are rendered at 1440, 900 and 390 px with Playwright;
+# Markdown files get static checks. Needs Node.js 18+ and, for HTML, Playwright with Chrome or Chromium.
+# "check --list" prints every rule with its fix; "check --help" prints the options.
+case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac
+if command -v node >/dev/null 2>&1; then
+  exec node "$here/check-tables.mjs" "$@"
+fi
+echo "check: needs Node.js 18+ (https://nodejs.org)"
+exit 2

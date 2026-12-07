@@ -25,6 +25,12 @@ it only for a hit whose hint is not enough.
 - A comparison of 3 or more things on 3 or more attributes is a table.
 - Each heading states what its section says.
 
+## Tables
+
+This skill decides whether content is a table or prose. How a table is laid out (columns for the width, cell
+length, code that breaks mid-word, phone layout) is `unschmuckify-tables`; run its `scripts/check` on any
+document with a table.
+
 ## Text pictures
 
 When the work includes a text picture (ASCII art, a box diagram in Markdown, a terminal mock-up), use the `ascii-art` skill and its validator. This checker does not check the picture.

@@ -11,7 +11,7 @@ and the container-VM guard (`AGENT_DOCKER_DESKTOP_GUARD`). Tests:
 `hooks/tests/run-all.sh`.
 
 Skills: `ascii-art` (text diagrams and card art, checked by `foremain ci ascii-art`), `bus`, `closeout`, `coldstart`, `claude-md-frugality`, `design-work`,
-`handoff`, `inchworm`, `iso`, `loose-end`, `merge-train`, `session-recover`, `unschmuckify` (stops AI agents from doing shoddy work, the kind that is painful to read or use and the kind that breaks; a router over `unschmuckify-writing`, `-documents`, `-ui`, `-code`, `-systems` and `-generated`), `visualization`.
+`handoff`, `inchworm`, `iso`, `loose-end`, `merge-train`, `session-recover`, `unschmuckify` (stops AI agents from doing shoddy work, the kind that is painful to read or use and the kind that breaks; a router over `unschmuckify-writing`, `-documents`, `-ui`, `-tables`, `-code`, `-systems` and `-generated`), `visualization`.
 
 Install: `/plugin install agent-workflow --marketplace dfarrel1/dots`, or from a
 local checkout, `claude plugin marketplace add <dots checkout>` then
