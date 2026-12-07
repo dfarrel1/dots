@@ -1,0 +1,12 @@
+# Quantum computing and LLMs
+
+Large language models do not run on quantum hardware, and no quantum computer has factored a useful key.
+
+## How Shor's algorithm breaks RSA
+
+Shor's algorithm turns factoring into finding the period of a function, which a quantum computer does with a
+Fourier transform over its register.
+
+## Why error correction sets the qubit count
+
+Each logical qubit is built from hundreds of physical qubits, so the machine size is set by the error rate.

@@ -1,0 +1,9 @@
+# Quantum computing and LLMs
+
+Large language models do not run on quantum hardware, and no quantum computer has factored a useful key.
+
+## For the enthusiast and the deep diver
+
+### The long version
+
+This part walks through Shor's algorithm and error correction for readers who want the detail.

@@ -1,0 +1,2 @@
+Write a page on quantum computing and LLMs. Open with a short summary for the busy reader, then a longer
+section for the enthusiast and the deep diver that walks through Shor's algorithm and error correction.
