@@ -1,6 +1,6 @@
 ---
 name: unschmuckify
-description: "Router for the unschmuckify skills, which stop AI agents from doing shoddy work: writing, documents, pages, code, system designs and PR text that are painful to read or use, or that break. Use when a deliverable spans several kinds of work (a page with prose, a figure and code; a design doc with diagrams), when a person says work 'reads like AI' without saying which part, or at close-out on everything the session produced. It names the subskill for each part and holds the shared procedure. For one kind of work, the subskill loads by itself: unschmuckify-writing, unschmuckify-documents, unschmuckify-ui, unschmuckify-code, unschmuckify-systems, unschmuckify-generated."
+description: "Router for the unschmuckify skills, which stop AI agents from doing shoddy work: writing, documents, pages, code, system designs and PR text that are painful to read or use, or that break. Use when a deliverable spans several kinds of work (a page with prose, a figure and code; a design doc with diagrams), when a person says work 'reads like AI' without saying which part, or at close-out on everything the session produced. It names the subskill for each part and holds the shared procedure. For one kind of work, the subskill loads by itself: unschmuckify-writing, unschmuckify-documents, unschmuckify-ui, unschmuckify-tables, unschmuckify-code, unschmuckify-systems, unschmuckify-generated."
 ---
 
 # Unschmuckify
@@ -14,13 +14,14 @@ Shoddy work costs twice: it is painful to read or use, and it breaks. Work that 
 | Sentences: replies, summaries, PR and commit text, email, messages, briefs for agents, CLI output text | `unschmuckify-writing` | `scripts/check` |
 | Document structure: headings, lists, bold, tables, callouts in a README, report, runbook or brief | `unschmuckify-documents` | `scripts/check-doc` |
 | Interfaces, pages, figures, diagrams, charts, dashboards | `unschmuckify-ui` | `scripts/check-page` |
+| Tables in HTML, Markdown, a PDF or a page: columns, cell length, broken code, phones | `unschmuckify-tables` | `scripts/check` |
 | Code: error handling, comments, names, abstraction, flags, tests | `unschmuckify-code` | `scripts/check-code` |
 | Engineering and systems design: design docs, ADRs, RFCs, architecture proposals | `unschmuckify-systems` | `scripts/check-design` |
 | Generated change text: PR descriptions, commit messages, changelogs, release notes, status reports | `unschmuckify-generated` | `scripts/check-generated` |
 
 A deliverable with several parts gets every matching subskill. A design doc gets systems, documents and
 writing; an HTML report gets ui, documents and writing; a PR body gets generated, which runs the writing checker
-too.
+too. Any of them that contains a table also gets tables.
 
 ## Text pictures
 

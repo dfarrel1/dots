@@ -17,6 +17,10 @@ unschmuckify-ui	Draw an architecture diagram as SVG for the design doc.
 unschmuckify-ui	Make the settings screen for the mobile app.
 unschmuckify-ui	The chart on the metrics page has a 3D effect and a rainbow palette; fix the figure.
 unschmuckify-ui	Review this HTML report page for spacing, colors and type sizes.
+unschmuckify-tables	This six-column table on the docs page wraps code mid-word and its rows are 25 lines tall; fix it.
+unschmuckify-tables	Add a comparison table of the three storage options to the HTML report.
+unschmuckify-tables+unschmuckify-documents	Turn this Markdown list of hosts and their roles into a table.
+unschmuckify-tables+unschmuckify-ui	The dashboard's table is unreadable on a phone; make it work at 390 px.
 unschmuckify-code	Review this Python module before I commit it.
 unschmuckify-code	Clean up this function: it wraps everything in try/except and has comments on every line.
 unschmuckify-code	I'm about to open a PR with this TypeScript service; check the code style.
