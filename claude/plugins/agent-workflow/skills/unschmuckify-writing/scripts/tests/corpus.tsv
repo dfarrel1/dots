@@ -89,3 +89,15 @@ bold-lead-in	community	- **Performance:** The cache makes reads faster.
 -	community	- The cache cuts median read time from 40 ms to 6 ms.
 exclamation	community	The migration finished in under a minute!
 -	community	The migration finished in 48 seconds.
+brief-echo	transcript	## For the enthusiast and the deep diver
+brief-echo	constructed	### The long version
+brief-echo	constructed	For the busy reader
+brief-echo	constructed	## Deep dive
+brief-echo	constructed	**TL;DR for executives**
+brief-echo	constructed	This section is for experts.
+brief-echo	constructed	## Per your brief
+brief-echo	constructed	As requested, the short version.
+brief-echo	constructed	We kept the old schema, as requested, because the migration has no rollback and two consumers still read the old columns every night.
+-	constructed	## How it works, and what changed this month
+-	constructed	## Why error correction sets the qubit count
+-	constructed	The board approved the budget after the pilot ran six weeks without an outage in either region.

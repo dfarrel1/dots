@@ -197,6 +197,15 @@ Sources are listed at the end; standards rules are in `standards.md`.
 - Bad: "[a5] verified. P3 blocked on T0."
 - Fix: "The model study is published. The parser update waits for the data model change to merge."
 
+### brief-echo: a heading that names its reader or the brief *(FAIL)*
+- Bad: "## For the enthusiast and the deep diver" over "### The long version"
+- Bad: "This section is for experts." / "TL;DR for executives" / "As requested, here is the short version"
+- Why: the requester's brief says who the piece is for and how long it should be; that is an instruction to the
+  writer, not content. Echoed as a heading, it tells the reader nothing about the section and shows them the
+  prompt. The checker FAILs these labels on a heading, a bold line or a paragraph of 12 words or fewer, WARNs on
+  the same words in body text, and with `--brief FILE` FAILs any run of six or more words copied from the brief.
+- Fix: "## How it works, and what changed this month"
+
 ## Checked by reading (manual)
 
 ### session-shorthand *(manual)*

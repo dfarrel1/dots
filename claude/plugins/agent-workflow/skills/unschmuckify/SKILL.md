@@ -70,6 +70,9 @@ only reasons to hold back; a preference for politeness is not one.
    round and no second rewrite of the whole text.
 4. **Ship.** A page or report carries its final checker lines at the foot.
 
+Every page or document an agent publishes runs `unschmuckify-writing` before it ships, headings and kickers
+included (its `brief-echo` rule; pass the ask with `--brief` when you have it).
+
 Never weaken a pattern, add an exemption marker (`unschmuck-ok: <rule-id>`) or move work into a quote to get a
 PASS. The marker is only for a line that shows a bad example on purpose, such as a catalog of bad examples.
 
