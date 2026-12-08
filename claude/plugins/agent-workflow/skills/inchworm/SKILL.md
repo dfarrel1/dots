@@ -37,6 +37,19 @@ surfacing one missing variable and then failing. The fast move was one command:
 parse every role's assert gates and diff them against the inventory's
 variables. It finds every missing input in under a second.
 
+## While a long run is going, the inchworm keeps diving
+
+A long run that must happen anyway (a release round, a soak, a stand-up the
+gate measures) spends most of its clock on settled, repetitive steps. Use that
+clock: in parallel, probe every area of the run that is still in doubt,
+starting with the steps the run reaches last. A probe that finds a fault the
+run would hit tells you before the run gets there: fix it, and stop or restart
+the run early instead of waiting for it to fail. A probe that finds nothing
+raises the confidence in the run at no cost to its clock.
+
+The probes must not touch what the run uses (its hosts, home directory, state
+or locks): run them on a copy, a second box, or read-only.
+
 ## Fast moves that are usually available
 
 Before a deploy run, ask what the run would tell you, then get it cheaper:
