@@ -126,7 +126,16 @@ Example and test output is labelled **NOTIONAL**.
 ## Decisions and the needs-you queue
 
 Decision cards are classed **design decision**, **your call** (human accountability) or **default** (clear best
-practice, proceeding unless you object). A decision card appears only for a choice the agent itself states or asks about. Each shows the recommendation, the other options with their consequences,
+practice, proceeding unless you object). A decision card appears only when the agent's reply asks the operator
+something, and it carries only what the reply says:
+
+| Part | Where it comes from |
+|---|---|
+| Options | the options the reply names; the narrator copies the words naming each, and an option whose words are not in the reply is dropped. Fewer than two left: the card is a plain Yes / No. |
+| ★ (recommended) | the reply's own recommendation sentence, which must appear in the reply. The star goes to the option sharing the most words with it, words in a rejected clause ("not wait for ...") counting against an option, and only when one option leads outright. No such sentence: no star. |
+| If silent | only the reply's own words on what happens without an answer; otherwise left out. |
+
+Each option shows its consequence and
 standard tags (shortcut, durable, risk to a live environment, risk to dependent services), each with a one-line
 reason naming the mechanism and, for risks, the obvious mitigation. Tags are optional and most options carry none;
 a risk tag needs a named mechanism (git operations are never a live-environment risk) or it is dropped, free-text trade-offs,
