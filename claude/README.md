@@ -21,6 +21,7 @@ The plugin fires in every session in every repo. Its parts split in two:
 | destructive-git guard (refuses) | master-worktree write guard (refuses) |
 | container-VM launch guard (refuses; opt-in, see knobs) | master-worktree git guard (refuses) |
 | agent-reference guard on commits and PR bodies (refuses; opt-in, see knobs) | session-bus delivery |
+| wait-in-turn guard: a foreground sleep loop or `watch` that may run past 180 s (refuses; on by default, see knobs) | |
 | cold start (marker in `~/.claude/state/coldstart/`, never a file the repo carries) | handoff nudges (PreCompact, Stop, SessionEnd) |
 | session-title rule | tracker context and release reminder |
 | temp-space sweep: sessions idle 72 h with no live process at start, a warning when disk is low, own dir at end only if opted in (`scratch-sweep`) | stash refusal in the destructive-git guard |
@@ -28,7 +29,7 @@ The plugin fires in every session in every repo. Its parts split in two:
 Every hook does nothing when the repo's own `.claude/settings.json` still wires
 a hook of the same name, so a repo that carries its own copies is not served
 twice while it migrates. Every hook other than the three refusing guards fails
-open.
+open; the wait-in-turn guard also fails open.
 
 Knobs are `AGENT_*`; the older `GOAT_*` names are accepted as aliases.
 
@@ -42,6 +43,8 @@ Knobs are `AGENT_*`; the older `GOAT_*` names are accepted as aliases.
 | `AGENT_DOCKER_DESKTOP_GUARD=on`, or the file `~/.config/agent-workflow/docker-desktop-guard`, or `container_vm_guard: on` in the marker | turn the container-VM guard on (off by default); `=off` beats the file and the marker |
 | `AGENT_DOCKER_DESKTOP_OK=1`, or the file `~/.config/agent-workflow/docker-desktop-allowed` | with the guard on, machine-wide container-VM opt-out; `AGENT_DOCKER_DESKTOP_SENTINELS` lists more sentinel files |
 | `AGENT_REFERENCE_GUARD=on\|strict`, or `agent_refs: on\|strict` in the marker | turn the agent-reference guard on (off by default). `on` allows Claude Code's default `Co-Authored-By: Claude` trailer; `strict` refuses it too; `=off` beats the marker |
+| `AGENT_ALLOW_WAIT=1 <cmd>` or `FOREMAIN_ALLOW=wait-in-turn <cmd>` | one-shot override of the wait-in-turn guard (in the command) |
+| `AGENT_WAIT_GUARD=off` (alias `FOREMAIN_WAIT_GUARD`), or the file `~/.config/agent-workflow/wait-guard-off` | turn the wait-in-turn guard off for the session or the machine |
 | `AGENT_COLDSTART=off`; `AGENT_COLDSTART_DIR` | no cold start; where markers live (`~/.claude/state/coldstart`) |
 | `AGENT_SCRATCH_SWEEP=off`; `AGENT_SCRATCH_STALE_HOURS`, `AGENT_SCRATCH_DISK_MIN_GB`, `AGENT_SCRATCH_SELF_MAX_GB` | no temp-space sweep; its limits (72 h idle, 5 GB free, 2 GB per session) |
 | `AGENT_SCRATCH_REMOVE_ON_END=on` | remove a session's own temp dir when it ends (off by default, so `--resume` finds its scratchpad) |

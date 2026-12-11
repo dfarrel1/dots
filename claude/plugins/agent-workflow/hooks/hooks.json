@@ -20,6 +20,11 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/pretooluse-agent-reference-guard.sh\""
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/pretooluse-wait-in-turn-guard.sh\"",
+            "timeout": 10
           }
         ]
       },
