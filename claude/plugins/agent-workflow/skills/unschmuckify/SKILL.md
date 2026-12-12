@@ -59,11 +59,49 @@ When the ask is brash, rough, uncouth or ironic, deliver that register in full, 
 "balance". The real limits stay: nothing hateful, sexual, demeaning to real people, or deceptive. Those are the
 only reasons to hold back; a preference for politeness is not one.
 
+## Conventions: compare the work with the project's own rules
+
+A project with a body of work has decided things: which languages it uses and where, how a component is laid
+out, how errors are reported, what a deployment is allowed to hold, and often it has written those decisions
+down as ADRs, design documents and contributor rules. Agents ignore all of it and write what is most familiar:
+a Python script in a Rust and Go project, a helper inlined in a shell script, a second mechanism beside the one
+the project already has, a new dependency where the standard library is the project's rule. The result reads as
+fine on its own and passes every checker, because it is wrong only next to the project. This check is a
+comparison, and it needs the project.
+
+Before writing, and again on the finished work:
+
+1. **Read the written rules.** The agent instructions (`AGENTS.md`, `CLAUDE.md`), `CONTRIBUTING.md`, the ADR
+   index (for example `docs/adr/INDEX.md`) and the design document for the component being changed. Find the
+   ones that govern this change and name them, with their number or path.
+2. **Read the pattern in the code.** For the directory being changed: which languages its files are in
+   (`git ls-files <dir> | sed 's/.*\.//' | sort | uniq -c | sort -rn`), how the nearest three sibling components
+   are laid out, tested and wired into CI, and what they depend on.
+3. **Compare, and name each departure.** A departure is any of: a language or runtime the directory does not
+   already use; code in one language embedded in another (a Python or Node snippet inside a shell script, shell
+   built inside a program); a new package manager, framework or dependency; a second way to do something the
+   project already has one way to do; a default, name or address the project's rules say comes from
+   configuration; anything an accepted ADR decides differently.
+4. **Each departure is either removed or stated.** Remove it by writing the work the project's way. Keep it only
+   when the project's way cannot do the job, and then say so where the reviewer will see it (the first lines of
+   the reply and of the pull request): what departs, from which rule or pattern, and why. A departure from an
+   accepted ADR is not kept by a note: it needs a new ADR that supersedes or amends the old one.
+5. Without the rules or the surrounding code to read, say that this dimension cannot be checked. Never report it
+   as passed.
+
+"It was quicker", "it is what I know" and "the task was small" are not reasons. A small script in the wrong
+language is how a second toolchain, its dependencies and its attack surface enter a project unreviewed.
+
+The entries `ignored-convention` in `unschmuckify-code` and `ignored-decision` in `unschmuckify-systems` hold an
+example each. A mechanical form of step 2 and 3 (a new file's language against its directory) is designed, not
+built.
+
 ## The procedure: one pass
 
 1. **Run the matching checkers once** on the finished file. They are scripts with no model call; each runs in
    milliseconds and prints only its hits (`path:line: FAIL|WARN rule-id "match" -> hint`, at most 10 WARN lines).
-   Every kind of work also gets the register comparison above, by reading, since it has no checker.
+   Every kind of work also gets the register comparison and the conventions comparison above, by reading,
+   since neither has a checker.
 2. **Edit only the flagged lines** at the reported line numbers. Do not re-read or re-send the whole text, and
    open a catalog entry in `references/` only when a hint is not enough.
 3. **Run the checkers once more** to confirm. A remaining FAIL gets one more line edit; there is no critique
