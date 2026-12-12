@@ -86,6 +86,24 @@ Aren't Gonna Need It" [YAGNI].
 - Fix: "Move the billing endpoint first, behind the existing router; move the next endpoint when billing has run
   a month with no rollback."
 
+### ignored-decision: a design that ignores what the project already decided *(manual)*
+
+The project has an accepted decision that every tool an operator runs against an environment is a subcommand of
+its one CLI, and a design document for how such a command reports errors. The proposal adds "a small standalone
+service with its own config file" for the same job, cites neither, and lists the CLI under "alternatives" with
+one line.
+
+**What breaks:** the project now has two ways to do one thing, two places for its rules to be enforced, and a
+decision record that no longer describes the system. The reviewer has to rediscover the old decision to see the
+conflict, and often does not.
+
+**The fix:** start from the decisions. Name the ADRs and design documents the change stands on. Where the design
+departs from one, say which, why the decided way cannot do the job, and supersede or amend that decision in the
+same change. If the decided way can do the job, use it.
+
+**How to find it:** the comparison in the `unschmuckify` router ("Conventions"): read the ADR index and the
+component's design document before the proposal, then list every place the proposal chooses differently.
+
 ## Decisions
 
 ### options-without-recommendation: a menu with no choice *(FAIL)*
