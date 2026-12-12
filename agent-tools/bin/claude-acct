@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# claude-acct: start or resume Claude Code on the account with the most room, and when that account hits a
+# usage limit, resume the same session on another account by itself.
+#
+#   claude-acct [claude flags...]          a new session (or -r <id> / -c to resume one) on the best account
+#   claude-acct --acct <name> [flags...]   on a named account (default, or <name> of ~/.claude-acct-<name>)
+#   claude-acct --which                    print the account and config folder it would use, and exit
+#
+# The account comes from `claude-acct-watch pick` (the last usage reading; the launchd agent refreshes it every
+# 5 minutes). Claude runs with CLAUDE_CONFIG_DIR set to that account's folder (unset for default), so its
+# sign-in is that account's own keychain item.
+#
+# While Claude runs, a monitor checks the session's transcript every 10 s. When the session or one of its
+# subagents logs a usage-limit error, the monitor ends Claude (SIGTERM: the transcript is already on disk)
+# and claude-acct resumes the same session id on the next account with room:
+#   claude --resume <id> --allow-account-switch <your flags> "<rotation note>"
+# The rotation note tells the session which account it moved from and to, and that its background agents
+# ended. An account that hit its limit is not tried again by this launcher for 30 minutes. When no account
+# has room, claude-acct prints the resume line and stops. It never chooses paid overage.
+# Off switch for the `claude` shell function in profile/claude.sh: CLAUDE_ACCT=off.
+set -u
+export CLAUDE_ACCT_LAUNCHER=1   # read by the agent-workflow SessionStart hook session-start-account.sh
+
+REAL="${CLAUDE_BIN:-$(type -P claude)}"
+[ -n "$REAL" ] || { echo "claude-acct: claude is not on PATH" >&2; exit 127; }
+WATCH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/claude-acct-watch"
+STATE="$HOME/.claude/lens/accounts/launcher"; mkdir -p "$STATE"
+
+dir_of() { if [ "$1" = default ]; then echo "$HOME/.claude"; else echo "$HOME/.claude-acct-$1"; fi; }
+name_of() {  # name_of <config dir or empty>
+  case "${1%/}" in ""|"$HOME/.claude") echo default ;; "$HOME"/.claude-acct-*) echo "${1#"$HOME"/.claude-acct-}" | sed 's#/$##' ;; *) echo "$1" ;; esac
+}
+uuid() { uuidgen | tr 'A-Z' 'a-z'; }
+
+for a in "$@"; do  # not an interactive session: run claude as it was asked
+  case "$a" in -p|--print|-h|--help|-v|--version) exec "$REAL" "$@" ;; esac
+done
+
+# ── arguments: pull out the account, the session to resume, and the prompt; keep every other flag ──
+acct=""; sid=""; prompt=""; base=(); want_new=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --acct) acct="$2"; shift ;;
+    --acct=*) acct="${1#*=}" ;;
+    --which) which_only=1 ;;
+    -r|--resume)
+      want_new=0
+      if [ $# -gt 1 ] && [[ "$2" != -* ]]; then sid="$2"; shift; fi ;;
+    --resume=*) want_new=0; sid="${1#*=}" ;;
+    -c|--continue) want_new=0; cont=1 ;;
+    --session-id) sid="$2"; shift ;;
+    --session-id=*) sid="${1#*=}" ;;
+    --fork-session|--allow-account-switch) ;;
+    --model|--permission-mode|-n|--name|--agent|--agents|--append-system-prompt|--system-prompt|--settings|\
+    --setting-sources|--effort|--fallback-model|--autocompact|--debug-file|--permission-prompts|--plugin-dir|\
+    --plugin-url|--system-prompt-snapshot|--remote-control-session-name-prefix|--max-budget-usd|--json-schema)
+      base+=("$1" "$2"); shift ;;
+    --add-dir|--mcp-config|--allowedTools|--allowed-tools|--disallowedTools|--disallowed-tools|--tools|--betas|--file)
+      base+=("$1"); while [ $# -gt 1 ] && [[ "$2" != -* ]]; do base+=("$2"); shift; done ;;
+    -w|--worktree) if [ $# -gt 1 ] && [[ "$2" != -* ]]; then shift; fi; wt=1 ;;   # first start only
+    -*) base+=("$1") ;;
+    *) prompt="$1" ;;
+  esac
+  shift
+done
+acct="${acct:-${CLAUDE_ACCT_NAME:-}}"
+if [ -z "$acct" ]; then acct="$("$WATCH" pick 2>/dev/null)" || acct=""; fi
+if [ -z "$acct" ]; then
+  # no reading yet, or every account full: use the folder this shell already names
+  acct="$(name_of "${CLAUDE_CONFIG_DIR:-}")"
+fi
+cfg="$(dir_of "$acct")"
+if [ ! -d "$cfg" ]; then echo "claude-acct: no config folder $cfg for account $acct (claude-acct-setup makes one)" >&2; exit 1; fi
+if [ "${which_only:-0}" = 1 ]; then echo "$acct $cfg"; exit 0; fi
+# The first start: a new session gets an id we know; -r <id> resumes it; -c and a bare -r let claude choose,
+# and the monitor reads the id from the running process's registry entry.
+if [ -n "$sid" ] && [ "$want_new" = 0 ]; then first=(--resume "$sid")
+elif [ "$want_new" = 1 ]; then sid="${sid:-$(uuid)}"; first=(--session-id "$sid")
+elif [ "${cont:-0}" = 1 ]; then first=(--continue)
+else first=(--resume); fi
+[ "${wt:-0}" = 1 ] && first+=(--worktree)
+
+# ── monitor: watch the running session for a usage-limit error; end claude when one appears ──
+monitor() {  # monitor <config dir> <session id or empty> <since epoch> <flag file>
+  local d="$1" s="$2" since="$3" flag="$4" me cp="" reg n
+  me="$(exec sh -c 'echo $PPID')"
+  while sleep 10; do
+    if [ -z "$cp" ] || ! kill -0 "$cp" 2>/dev/null; then
+      cp="$(pgrep -P $$ | grep -vx "$me" | head -1)"; [ -n "$cp" ] || continue
+    fi
+    reg="$d/sessions/$cp.json"   # the running process's own entry: follows /clear and /resume inside claude
+    if [ -f "$reg" ]; then
+      n="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("sessionId",""))' "$reg" 2>/dev/null)"
+      [ -n "$n" ] && s="$n"
+    fi
+    [ -n "$s" ] || continue
+    if "$WATCH" limit-hit "$d" "$s" "$since"; then
+      echo "$s" > "$flag"
+      kill -TERM "$cp" 2>/dev/null
+      return
+    fi
+  done
+}
+
+# Accounts this launcher saw hit a limit, with the time: "name:epoch name:epoch".
+tried=""
+recent_full() {
+  local now t out="" e
+  now="$(date +%s)"
+  for e in $tried; do t="${e##*:}"; [ $((now - t)) -lt 1800 ] && out="$out,${e%:*}"; done
+  echo "${out#,}"
+}
+restore_tty() { stty sane 2>/dev/null; printf '\033[?1049l\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?2004l\033[<u\033[?25h\033[0m' 2>/dev/null; }
+
+args=("${base[@]+"${base[@]}"}" "${first[@]+"${first[@]}"}")
+[ -n "$prompt" ] && args+=("$prompt")
+while :; do
+  flag="$STATE/$$.rotate"; rm -f "$flag"
+  since="$(date +%s)"
+  monitor "$cfg" "$sid" "$since" "$flag" &
+  mon=$!
+  if [ "$acct" = default ]; then
+    env -u CLAUDE_CONFIG_DIR "$REAL" "${args[@]}"; rc=$?
+  else
+    CLAUDE_CONFIG_DIR="$cfg" "$REAL" "${args[@]}"; rc=$?
+  fi
+  kill "$mon" 2>/dev/null; wait "$mon" 2>/dev/null
+  [ -f "$flag" ] || exit "$rc"
+
+  # ── the session hit a limit: resume it on the next account with room ──
+  sid="$(cat "$flag")"; rm -f "$flag"; restore_tty
+  old="$acct"; olddir="$cfg"; tried="$tried $old:$(date +%s)"
+  acct="$("$WATCH" pick --exclude "$(recent_full)" 2>/dev/null)" || acct=""
+  if [ -z "$acct" ]; then
+    printf '\nclaude-acct: %s hit its usage limit and no other account has room now.\nResume later with: claude-acct --resume %s\n' "$old" "$sid"
+    exit 1
+  fi
+  cfg="$(dir_of "$acct")"
+  # Each account keeps its own transcripts: copy this session's into the new account unless they share a folder.
+  for f in "$olddir"/projects/*/"$sid".jsonl; do
+    [ -f "$f" ] || continue
+    rel="${f#"$olddir"/}"
+    [ "$f" -ef "$cfg/$rel" ] && continue
+    mkdir -p "$cfg/$(dirname "$rel")"; cp -p "$f" "$cfg/$rel"
+    [ -d "${f%.jsonl}" ] && cp -Rp "${f%.jsonl}" "$cfg/$(dirname "$rel")/"
+  done
+  # claude --resume must run from the session's own folder (a worktree start may have moved it).
+  cwd="$(python3 -c 'import json,sys
+for l in open(sys.argv[1]):
+    try: d=json.loads(l)
+    except Exception: continue
+    if d.get("cwd"): c=d["cwd"]
+print(c)' "$(ls "$cfg"/projects/*/"$sid".jsonl 2>/dev/null | head -1)" 2>/dev/null)"
+  if [ -n "$cwd" ] && [ -d "$cwd" ]; then cd "$cwd" || true; fi
+  note="Account rotation, $(date -u +%H:%MZ): account $old hit its usage limit, so this session now runs on account $acct. No usage credits, ever. Continue from where you stopped. Background agents and shells ended with the old process: check what they were doing and restart any that were cut off."
+  printf '\nclaude-acct: %s hit its usage limit; resuming session %s on %s.\n' "$old" "$sid" "$acct"
+  args=("${base[@]+"${base[@]}"}" --resume "$sid" --allow-account-switch "$note")
+done

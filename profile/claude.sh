@@ -112,3 +112,15 @@ EOF
   fi
   [ "$dry" = 1 ] || echo "review and commit: git -C \"$root\" status --short"
 }
+
+# @desc claude: an interactive start goes through claude-acct (account with most room; moves on a usage limit)
+# @usage claude [flags...]   (subcommands, -p and a bare word pass straight to claude; CLAUDE_ACCT=off turns it off)
+claude() {
+  if [ "${CLAUDE_ACCT:-on}" != off ] && command -v claude-acct >/dev/null 2>&1 \
+     && compgen -G "$HOME/.claude-acct-*" >/dev/null; then
+    case "${1:-}" in
+      ""|-*|*" "*) claude-acct "$@"; return ;;
+    esac
+  fi
+  command claude "$@"
+}

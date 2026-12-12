@@ -11,8 +11,8 @@ Accounts on a computer: the default config folder (~/.claude) and every ~/.claud
 name comes from the folder and the email from that folder's .claude.json (oauthAccount.emailAddress, nothing
 else is read). A session uses the account its process's CLAUDE_CONFIG_DIR names; unset means the default.
 
-Usage comes from `claude -p /usage` run once per account. That spawns a claude process and takes seconds, so
-only `collect` runs it: at most every 10 minutes, under a lock, in the background. Every view reads the cache:
+Usage comes from `claude -p /usage` run once per account, all accounts at once. That spawns a claude process
+and takes seconds to two minutes (it also reads the account's local history), so only `collect` runs it: at most every 10 minutes, under a lock, in the background. Every view reads the cache:
   ~/.claude/lens/accounts/<computer>.json     one file per computer (this one, and copies fetched from the
                                               computers in "machines" of ~/.claude/lens/config.json over ssh)
 A computer with several ssh names (one on the home network, one elsewhere) lists them in the config,
@@ -36,7 +36,7 @@ CONFIG = os.path.join(LENS, "config.json")
 SELF = os.path.abspath(__file__)
 USAGE_EVERY_S = 10 * 60    # local `/usage` refresh
 REMOTE_EVERY_S = 2 * 60    # copy of another computer's cache (cheap: it prints a file)
-LOCK_S = 5 * 60            # a lock younger than this means a collector is running
+LOCK_S = 8 * 60            # a lock younger than this means a collector is running (a read can take 5 min)
 STALE_S = 30 * 60
 
 
@@ -223,7 +223,7 @@ def claude_bin():
     return "claude"
 
 
-def run_usage(name, folder, timeout=90):
+def run_usage(name, folder, timeout=300):  # an account with a long history takes about two minutes
     env = dict(os.environ)
     env.pop("ANTHROPIC_API_KEY", None)  # otherwise it reports API-key usage, not the subscription's
     env.pop("CLAUDECODE", None)
@@ -277,8 +277,11 @@ def collect_local():
     except Exception:
         pass
     accounts = []
-    for name, folder in config_dirs():
-        u = run_usage(name, folder)
+    from concurrent.futures import ThreadPoolExecutor  # one read per account, all at once
+    dirs = config_dirs()
+    with ThreadPoolExecutor(max_workers=len(dirs)) as ex:
+        reads = list(ex.map(lambda nf: run_usage(*nf), dirs))
+    for (name, folder), u in zip(dirs, reads):
         if not u["ok"] and prev.get(name, {}).get("usage", {}).get("ok"):
             u = {**prev[name]["usage"], "error": u["error"], "stale": True}  # keep the last good reading, marked
         accounts.append({"name": name, "email": account_email(folder), "usage": u, "usageAt": time.time() if u["ok"] and not u.get("stale") else prev.get(name, {}).get("usageAt")})

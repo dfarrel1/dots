@@ -8,6 +8,7 @@ one repo without collisions, shared by every repo instead of copied into each.
 | Plugin `agent-workflow`: hooks, skills, memory seeds | `claude/plugins/agent-workflow/` | Claude Code plugin from this repo's marketplace (`.claude-plugin/marketplace.json`), enabled at user scope |
 | `work` CLI: tracks, session bus, clusters | `agent-tools/work/` | `go install ./agent-tools/work` |
 | Session tools: `claude-session`, `worktree-reap`, `closeout-check`, `coldstart`, `next-id`, `aw-config`, `aw-seed-memories` | `agent-tools/bin/` | on PATH via `profile/claude.sh` |
+| Account rotation: `claude-acct`, `claude-acct-watch`, `claude-acct-setup` | `agent-tools/bin/`, `xtra/launchagents/io.dlf-dds.claude-acct-watch.plist` | on PATH via `profile/claude.sh`; the `claude` shell function there starts interactive sessions through `claude-acct` |
 | Git hooks dispatcher | `agent-tools/git-hooks/` | global `core.hooksPath` (`install-global --apply`) |
 | CI gate templates | `agent-tools/ci/` | copied per repo by `claude-adopt --ci` |
 | `claude-adopt` | `profile/claude.sh` | shell function |
@@ -48,6 +49,25 @@ Knobs are `AGENT_*`; the older `GOAT_*` names are accepted as aliases.
 | `AGENT_CLOSEOUT_PROTOCOL=off` | `/closeout` skips itself |
 | `AGENT_BUS_INFO_CAP`, `AGENT_BUS_WARN_CAP`, `AGENT_BUS_CATCHUP_HOURS`, `AGENT_BUS_CATCHUP_TRUNC` | bus delivery limits (5, 8, 24, 300) |
 | `AGENT_GIT_HOOKS=off <git cmd>` | skip the dispatcher's own checks for one command |
+
+## Several Claude accounts
+
+Each account has its own config folder: `~/.claude` (named `default`) and
+`~/.claude-acct-<name>`. Each folder's sign-in is its own macOS keychain item, so
+`CLAUDE_CONFIG_DIR` picks the account. The other folders link back to `~/.claude`
+for settings, plugins, hooks, skills, `CLAUDE.md`, transcripts (`projects`), the
+live-session registry (`sessions`) and prompt history.
+
+| Part | What it does |
+|---|---|
+| `claude-acct-setup` | Once, by hand: makes the links, then signs each account in to its own folder (`claude auth login`), one at a time, and loads the launchd agent |
+| `io.dlf-dds.claude-acct-watch` (launchd, every 5 min) | `claude-acct-watch`: reads each account's usage (`claude-accounts collect`, a local `/usage` read with no model call) and writes the account with the most room to `~/.claude/lens/accounts/best.json`. The choice stays put until its load reaches `CLAUDE_ACCT_THRESHOLD` (90%) |
+| `claude-acct [claude flags]` | Starts or resumes a session on that account. A monitor watches the session's transcript; when the session or a subagent logs a usage-limit error, it ends Claude and resumes the same session id on the next account with room (`claude --resume <id> --allow-account-switch`), with a note telling the session it moved |
+| `claude` (shell function) | Sends an interactive start (no arguments, flags only, or a quoted prompt) to `claude-acct` once any `~/.claude-acct-*` folder exists. Subcommands and `-p` go straight to Claude. `CLAUDE_ACCT=off` turns it off |
+| `session-start-account.sh` (SessionStart hook) | Says nothing unless the session's account is over the threshold, or the session was started without `claude-acct`; then it gives the `claude-acct --resume <id>` line |
+
+Paid overage is never chosen: an account at 100% is simply not a candidate.
+`claude-acct-watch status` shows the last reading.
 
 ## Switching it on
 
