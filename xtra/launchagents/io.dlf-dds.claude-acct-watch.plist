@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Rendered and loaded by agent-tools/bin/claude-acct-setup. Reads every Claude account's usage every
+     5 minutes and writes the account with the most room to ~/.claude/lens/accounts/best.json. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>            <string>io.dlf-dds.claude-acct-watch</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>__WATCH__</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>           <string>__PATH__</string>
+  </dict>
+  <key>StartInterval</key>    <integer>300</integer>
+  <key>RunAtLoad</key>        <true/>
+  <key>ProcessType</key>      <string>Background</string>
+  <key>StandardOutPath</key>  <string>__HOME__/Library/Logs/claude-acct-watch.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/claude-acct-watch.log</string>
+</dict>
+</plist>

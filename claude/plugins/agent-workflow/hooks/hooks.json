@@ -76,6 +76,11 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/scratch-sweep-hook.sh\" start",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/session-start-account.sh\"",
+            "timeout": 5
           }
         ]
       },

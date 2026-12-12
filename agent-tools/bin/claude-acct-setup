@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# claude-acct-setup: sign each Claude account in to its own config folder, once, so claude-acct can move a
+# session between accounts with no /login.
+#
+#   claude-acct-setup [name...]     walk the named accounts (default: every ~/.claude-acct-* folder, plus default)
+#   claude-acct-setup --links-only  only (re)make the shared links and the launchd agent; no sign-in
+#
+# For each account, one at a time:
+#   1. its folder: ~/.claude for "default", ~/.claude-acct-<name> for any other name (made if missing);
+#   2. links from that folder to ~/.claude for what every account shares: CLAUDE.md, settings.json, hooks,
+#      skills, agents, commands, output-styles, plugins, projects (transcripts, so a session resumes on any
+#      account), sessions (the live-session registry other tools read) and history.jsonl (prompt history).
+#      Anything already in the folder under one of those names is moved aside to <name>.pre-acct-setup,
+#      and transcripts it held are copied into ~/.claude/projects first (an existing file is never overwritten);
+#   3. its sign-in: if the folder is signed in, it shows the email and asks whether to keep it; if not, it runs
+#      `claude auth login` with CLAUDE_CONFIG_DIR set to that folder, and you sign in in the browser.
+# Each folder's sign-in is its own macOS keychain item ("Claude Code-credentials-<hash of the folder path>").
+# Last, it installs and starts the launchd agent io.dlf-dds.claude-acct-watch, which reads every account's usage
+# every 5 minutes (a local read, no model call) and writes the account with the most room for claude-acct.
+set -u
+BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOTS="$(cd "$BIN/../.." && pwd)"
+SHARED="CLAUDE.md settings.json hooks skills agents commands output-styles plugins projects sessions history.jsonl"
+LABEL="io.dlf-dds.claude-acct-watch"
+
+dir_of() { if [ "$1" = default ]; then echo "$HOME/.claude"; else echo "$HOME/.claude-acct-$1"; fi; }
+status_of() {  # status_of <name> -> "yes <email>" or "no"
+  local d out
+  d="$(dir_of "$1")"
+  if [ "$1" = default ]; then out="$(env -u CLAUDE_CONFIG_DIR claude auth status --json 2>/dev/null)"
+  else out="$(CLAUDE_CONFIG_DIR="$d" claude auth status --json 2>/dev/null)"; fi
+  printf '%s' "$out" | python3 -c 'import json,sys
+try: d=json.load(sys.stdin)
+except Exception: print("no"); sys.exit()
+print(("yes " + (d.get("email") or "?")) if d.get("loggedIn") else "no")'
+}
+
+link_shared() {  # link_shared <folder>
+  local d="$1" item src
+  for item in $SHARED; do
+    src="$HOME/.claude/$item"
+    [ -e "$src" ] || continue
+    [ -L "$d/$item" ] && [ "$d/$item" -ef "$src" ] && continue
+    if [ -e "$d/$item" ] || [ -L "$d/$item" ]; then
+      if [ "$item" = projects ] && [ -d "$d/projects" ] && [ ! -L "$d/projects" ]; then
+        cp -Rpn "$d/projects/" "$src/" 2>/dev/null || true
+      fi
+      mv "$d/$item" "$d/$item.pre-acct-setup.$(date +%Y%m%d%H%M%S)"
+    fi
+    ln -s "$src" "$d/$item"
+  done
+}
+
+install_agent() {
+  local dst="$HOME/Library/LaunchAgents/$LABEL.plist"
+  mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+  sed -e "s#__WATCH__#$BIN/claude-acct-watch#g" -e "s#__HOME__#$HOME#g" -e "s#__PATH__#$(dirname "$(type -P claude)"):/usr/bin:/bin:/usr/sbin:/sbin#g" \
+    "$DOTS/xtra/launchagents/$LABEL.plist" > "$dst"
+  plutil -lint "$dst" >/dev/null || { echo "bad plist: $dst" >&2; return 1; }
+  launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$dst"
+  echo "launchd agent $LABEL loaded: usage every 5 minutes, log ~/Library/Logs/claude-acct-watch.log"
+}
+
+names=()
+links_only=0
+for a in "$@"; do case "$a" in --links-only) links_only=1 ;; -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; *) names+=("$a") ;; esac; done
+if [ "${#names[@]}" -eq 0 ]; then
+  names=(default)
+  for d in "$HOME"/.claude-acct-*; do [ -d "$d" ] && names+=("${d#"$HOME"/.claude-acct-}"); done
+fi
+
+seen=""   # "email=name" pairs, to catch one account signed in to two folders
+for n in "${names[@]}"; do
+  d="$(dir_of "$n")"
+  mkdir -p "$d"
+  [ "$n" = default ] || link_shared "$d"
+  [ "$links_only" = 1 ] && continue
+  echo
+  echo "== account $n  ($d)"
+  st="$(status_of "$n")"
+  if [ "${st%% *}" = yes ]; then
+    printf 'signed in as %s. Keep it? [Y/n] ' "${st#yes }"; read -r ans
+    case "$ans" in n|N|no) ;; *) seen="$seen ${st#yes }=$n"; continue ;; esac
+  fi
+  echo "Sign in with the account you call \"$n\". A browser opens; choose the Claude subscription, never usage credits."
+  if [ "$n" = default ]; then env -u CLAUDE_CONFIG_DIR claude auth login --claudeai
+  else CLAUDE_CONFIG_DIR="$d" claude auth login --claudeai; fi
+  st="$(status_of "$n")"
+  if [ "${st%% *}" = yes ]; then echo "account $n: signed in as ${st#yes }"; seen="$seen ${st#yes }=$n"
+  else echo "account $n: still not signed in; run claude-acct-setup $n again to retry"; fi
+done
+
+dups="$(printf '%s\n' $seen | awk -F= 'NF==2{c[$1]++; w[$1]=w[$1]" "$2} END{for(e in c) if(c[e]>1) print e":"w[e]}')"
+[ -n "$dups" ] && printf '\nOne sign-in is in more than one folder (claude-acct would treat them as two accounts):\n%s\nRun claude-acct-setup <name> for one of them and sign in with the right account.\n' "$dups"
+
+install_agent
+"$BIN/claude-acct-watch" >/dev/null 2>&1 &
+echo "First usage reading started in the background; check it with: claude-acct-watch status"

@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""claude-acct-watch: choose the Claude account with the most room on this computer, for claude-acct.
+
+  claude-acct-watch                 refresh usage if due (claude-accounts collect), then write the best account
+  claude-acct-watch pick [--exclude a,b]
+                                    print the best account's name from the last reading, leaving out the named
+                                    accounts; exit 1 when no account has room
+  claude-acct-watch limit-hit <config-dir> <session-id> <since-epoch>
+                                    exit 0 when that session (or one of its subagents) logged a usage-limit error
+                                    after <since-epoch>; claude-acct's monitor runs it
+  claude-acct-watch status          the last reading, one line per account
+
+Accounts are the config folders claude-accounts knows: ~/.claude ("default") and every ~/.claude-acct-<name>.
+Usage comes from claude-accounts' cache, ~/.claude/lens/accounts/<computer>.json, which `claude -p /usage`
+fills (a local read, no model call). An account's load is its highest limit (5-hour, week, week per model);
+a limit whose reset time has passed counts as 0. An account whose usage could not be read is not chosen.
+
+The best account stays the same until its load reaches CLAUDE_ACCT_THRESHOLD percent (default 90); then the
+account with the lowest load under 100 takes over. The choice is written to ~/.claude/lens/accounts/best.json.
+The launchd agent io.dlf-dds.claude-acct-watch runs the first form every 5 minutes (claude-acct-setup installs it).
+Paid overage ("add funds") is never chosen or offered: a full account is simply not a candidate.
+"""
+import glob, json, os, subprocess, sys, time
+from datetime import datetime
+
+HOME = os.path.expanduser("~")
+CACHE_DIR = os.path.join(HOME, ".claude", "lens", "accounts")
+BEST = os.path.join(CACHE_DIR, "best.json")
+THRESHOLD = float(os.environ.get("CLAUDE_ACCT_THRESHOLD", "90"))
+STALE_S = 6 * 3600   # a reading older than this is not trusted
+
+
+def accounts_bin():
+    here = os.path.dirname(os.path.realpath(__file__))
+    for c in [os.path.join(here, "..", "..", "claude", "plugins", "agent-workflow", "bin", "claude-accounts")]:
+        if os.access(c, os.X_OK):
+            return os.path.realpath(c)
+    return "claude-accounts"
+
+
+def machine_name():
+    try:
+        for line in open(os.path.join(HOME, ".config", "agent-bus", "config.yaml")):
+            if line.startswith("machine:"):
+                return line.split(":", 1)[1].strip()
+    except Exception:
+        pass
+    import socket
+    return socket.gethostname().split(".")[0]
+
+
+def config_dir(name):
+    return os.path.join(HOME, ".claude") if name == "default" else os.path.join(HOME, f".claude-acct-{name}")
+
+
+def reading():
+    try:
+        return json.load(open(os.path.join(CACHE_DIR, machine_name() + ".json")))
+    except Exception:
+        return {"accounts": []}
+
+
+def load(acct, now):
+    """Highest limit in percent, or None when unreadable or too old to trust."""
+    u = acct.get("usage") or {}
+    if not u.get("ok") or now - (acct.get("usageAt") or 0) > STALE_S:
+        # a full account stays full until its reset, however old the reading
+        lim = [l for l in u.get("limits", []) if l.get("pct", 0) >= 100 and (l.get("resetAt") or 0) > now]
+        return 100.0 if lim else None
+    return max([0.0] + [0.0 if (l.get("resetAt") or now + 1) <= now else float(l.get("pct", 0)) for l in u.get("limits", [])])
+
+
+def loads(now=None):
+    now = now or time.time()
+    out = {}
+    for a in reading().get("accounts", []):
+        if os.path.isdir(config_dir(a["name"])):
+            out[a["name"]] = load(a, now)
+    return out
+
+
+def choose(exclude=(), previous=None, now=None):
+    ls = {n: p for n, p in loads(now).items() if n not in exclude and p is not None and p < 100}
+    if not ls:
+        return None, None
+    if previous in ls and ls[previous] < THRESHOLD:
+        return previous, ls[previous]
+    n = min(ls, key=lambda k: (ls[k], k != "default", k))
+    return n, ls[n]
+
+
+def write_best():
+    prev = None
+    try:
+        prev = json.load(open(BEST)).get("best")
+    except Exception:
+        pass
+    now = time.time()
+    best, pct = choose(previous=prev, now=now)
+    data = {"best": best, "dir": config_dir(best) if best else None, "load": pct, "threshold": THRESHOLD,
+            "at": now, "loads": loads(now)}
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    tmp = f"{BEST}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, BEST)
+    if best != prev:
+        print(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} best account {prev} -> {best} ({pct}%)", flush=True)
+
+
+def limit_hit(cfg, sid, since):
+    """A usage-limit error logged after `since` in the session's transcript or its subagents' transcripts."""
+    files = []
+    for f in glob.glob(os.path.join(cfg, "projects", "*", sid + ".jsonl")):
+        files.append(f)
+        files += glob.glob(os.path.join(f[:-6], "subagents", "*.jsonl"))
+    for f in files:
+        try:
+            if os.path.getmtime(f) < since:
+                continue
+            with open(f, "rb") as fh:
+                fh.seek(max(0, os.path.getsize(f) - 256 * 1024))
+                tail = fh.read().decode("utf-8", "replace")
+        except Exception:
+            continue
+        for line in tail.splitlines():
+            if '"usage_limit_reached"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+                ts = datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00")).timestamp()
+            except Exception:
+                continue
+            if d.get("apiError") == "usage_limit_reached" and ts >= since:
+                return True
+    return False
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    if argv[:1] == ["pick"]:
+        exclude = []
+        if "--exclude" in argv:
+            exclude = [x for x in argv[argv.index("--exclude") + 1].split(",") if x]
+        prev = None
+        try:
+            prev = json.load(open(BEST)).get("best")
+        except Exception:
+            pass
+        best, _ = choose(exclude=exclude, previous=prev)
+        if not best:
+            return 1
+        print(best)
+        return 0
+    if argv[:1] == ["limit-hit"] and len(argv) == 4:
+        return 0 if limit_hit(argv[1], argv[2], float(argv[3])) else 1
+    if argv[:1] == ["status"]:
+        try:
+            b = json.load(open(BEST))
+        except Exception:
+            b = {}
+        for n, p in sorted(loads().items()):
+            mark = "  <- best" if n == b.get("best") else ""
+            print(f"{n:<14} {'unreadable' if p is None else f'{p:.0f}%':>10}  {config_dir(n)}{mark}")
+        return 0
+    if argv:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    if os.environ.get("CLAUDE_ACCT_NO_COLLECT") != "1":  # the tests write the cache themselves
+        subprocess.run([sys.executable, accounts_bin(), "collect"], stdin=subprocess.DEVNULL)
+    write_best()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
