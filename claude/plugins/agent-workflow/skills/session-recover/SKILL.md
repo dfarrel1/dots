@@ -96,10 +96,12 @@ unless `"skip_permissions": true`.
 ## Context cap
 
 Every call re-reads the whole context, so a long session costs more per call the longer it runs. The
-agent-workflow hook `hooks/context-cap.sh` (UserPromptSubmit and Stop) reads the session's context from its
+agent-workflow hook `hooks/context-cap.sh` (UserPromptSubmit, PostToolUse and Stop) reads the session's context from its
 transcript (input + cache read + cache write of the newest assistant message). Past the cap it tells the session
 once: `context is <N>k: write your handoff to ~/.claude/handoffs/<session>-<date>.md now; the keeper restarts you
-from it`, and records `~/.claude/session-recover/context-cap/<session>.json`.
+from it`, and records `~/.claude/session-recover/context-cap/<session>.json`. PostToolUse reaches a session that works for hours without a prompt or a stop, such as a lead or a loop.
+
+A subagent cannot be restarted from a handoff. Past the cap, read from its own transcript (`<session>/subagents/agent-<agent_id>.jsonl`), it is told once to finish the step it is on, then stop and report what it did, what it found and what is left. Its marker is `~/.claude/session-recover/context-cap/subagents/<agent_id>`, which the keeper does not read.
 
 On each pass the Mac keeper, for each marker under a day old:
 
