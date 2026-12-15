@@ -266,8 +266,24 @@ expect("L9: linked account and .lock folder: one transcript, its real path", sr.
        and sum(p.endswith(A + ".jsonl") for p in sr.transcripts(os.path.join("*", "*.jsonl"))) == 1)
 s = open(sr.fresh_launcher({"session": A, "handoff": "h", "transcript": os.path.join(linked, "projects", "-p", A + ".jsonl")}, "a", "")).read()
 expect("L9: linked account: the cap record's path keeps it", f"export CLAUDE_CONFIG_DIR={linked}\n" in s)
-expect("L9: a ~/.claude session exports nothing", "CLAUDE_CONFIG_DIR" not in script_for(A)
-       and "CLAUDE_CONFIG_DIR" not in open(sr.fresh_launcher({"session": A, "handoff": "h", "transcript": os.path.join(home, ".claude", "projects", "-p", A + ".jsonl")}, "a", "")).read())
+# the launch scripts' account lines, run by bash with a fake chooser: what CLAUDE_CONFIG_DIR ends up as
+def account_after(script, chooser_out=None):
+    lines = script.split("\n")
+    i = next(k for k, l in enumerate(lines) if l.startswith("for v in"))
+    body = "\n".join(l for l in lines[i:] if "CLAUDE_CONFIG_DIR" in l or l.startswith("for v in"))
+    cmd = os.path.join(home, "chooser"); open(cmd, "w").write("#!/bin/sh\n" + (f"echo {chooser_out}\n" if chooser_out else "exit 1\n")); os.chmod(cmd, 0o755)
+    env = dict(os.environ, SESSION_RECOVER_ACCOUNT_CMD=cmd, CLAUDE_CONFIG_DIR="/stale")
+    return real_sub.run(["bash", "-c", body + '\necho "${CLAUDE_CONFIG_DIR-}"'], capture_output=True, text=True, env=env).stdout.strip()
+roomy = os.path.join(home, ".claude-acct-roomy"); os.makedirs(roomy)
+s_linked = s
+s_home = open(sr.fresh_launcher({"session": A, "handoff": "h", "transcript": os.path.join(home, ".claude", "projects", "-p", A + ".jsonl")}, "a", "")).read()
+expect("L9: linked account: starts on the account the chooser names", account_after(s_linked, roomy) == roomy)
+expect("L9: linked account: chooser fails, keeps the account it ran on", account_after(s_linked) == linked)
+expect("L9: own projects folder: stays on its account whatever the chooser says", account_after(script_for(Tr), roomy) == acct)
+expect("L9: ~/.claude session: chooser's account, else the default", account_after(s_home, roomy) == roomy and account_after(s_home) == ""
+       and account_after(script_for(A), roomy) == roomy)
+expect("L9: chooser prints a missing folder: not used", account_after(s_linked, os.path.join(home, "nope")) == linked)
+expect("L9: overwatch starts on the chooser's account", account_after(open(sr.write_overwatch_script()).read(), roomy) == roomy)
 # the keeper runs it on every tick
 ran = []
 sr.context_restarts = lambda: ran.append(1)

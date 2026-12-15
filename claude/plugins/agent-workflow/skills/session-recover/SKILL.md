@@ -128,7 +128,7 @@ Threshold: `AGENT_CONTEXT_CAP` (`150k`, `300000`; `off` disables), else `"contex
 
 ## Rules the tool already enforces
 
-- **Clean environment.** Every tab unsets `CLAUDE*`, `VSCODE*` and `TERM_PROGRAM*` first. A session that ran on another account then gets `CLAUDE_CONFIG_DIR` set back to that account's folder: a context-cap restart reads it from the cap record's transcript path; a resume reads it from where the transcript is, which names the account only when `~/.claude-acct-<name>/projects` is its own folder and not a link to `~/.claude/projects`.
+- **Clean environment.** Every tab unsets `CLAUDE*`, `VSCODE*` and `TERM_PROGRAM*` first. The script then sets `CLAUDE_CONFIG_DIR`: a session that ran on an account whose `~/.claude-acct-<name>/projects` is its own folder (not a link to `~/.claude/projects`) stays on that account, since the transcript is only there; any other starts on the account with the most room, from `$SESSION_RECOVER_ACCOUNT_CMD` (default `~/bin/acct-best-dir.sh`), and keeps the account it ran on when that prints no folder. A context-cap restart reads the account it ran on from the cap record's transcript path; a resume from where the transcript is.
   A `claude` started from inside another `claude` inherits `CLAUDE_CODE_CHILD_SESSION`,
   which turns transcript saving off; the session would be lost again on the next crash.
 - **One process per session.** `open` skips a session that is already running. To move a

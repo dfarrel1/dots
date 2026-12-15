@@ -49,11 +49,12 @@ To change it, tell a session "change session-recover: <what you want>".
 
 Every tab starts with CLAUDE*/VSCODE*/TERM_PROGRAM* variables cleared: a claude
 started from inside another claude inherits CLAUDE_CODE_CHILD_SESSION and turns
-transcript saving off, which loses the session again on the next crash. A session that ran on
-another account (a transcript under ~/.claude-*/projects) then gets CLAUDE_CONFIG_DIR set back to
-that account's folder, so it restarts on the account it ran on. A context-cap restart takes the account
-from its cap record; a resume takes it from the transcript's folder, which names it only when that account
-keeps its own projects folder (not a link to ~/.claude/projects).
+transcript saving off, which loses the session again on the next crash. The script then sets
+CLAUDE_CONFIG_DIR: a session that ran on an account keeping its own projects folder stays on it (the
+transcript is only there); any other starts on the account with the most room, from
+$SESSION_RECOVER_ACCOUNT_CMD (default ~/bin/acct-best-dir.sh), and keeps the account it ran on when that
+prints no folder. A context-cap restart takes the account it ran on from its cap record; a resume from the
+transcript's folder.
 """
 import argparse, glob, json, os, re, shlex, subprocess, sys, time
 
@@ -217,16 +218,26 @@ def session_transcript(sid):
     return max(paths, key=os.path.getmtime) if paths else None
 
 
+# The account chooser: prints the config folder of the account with the most room (default
+# ~/bin/acct-best-dir.sh). Run by the launch script when it starts, so it sees the room left then.
+ACCOUNT_CMD = '"${SESSION_RECOVER_ACCOUNT_CMD:-$HOME/bin/acct-best-dir.sh}"'
+
+
 def account_line(transcript):
-    """`export CLAUDE_CONFIG_DIR=...` for a session that ran on an account other than ~/.claude, else "".
-    The scripts clear every CLAUDE* variable first, so without this a restart lands on the default account."""
-    if not transcript:
-        return ""
-    projects = os.path.dirname(os.path.dirname(os.path.abspath(transcript)))
-    d = os.path.dirname(projects)
-    if os.path.basename(projects) != "projects" or os.path.realpath(d) == os.path.realpath(os.path.join(HOME, ".claude")):
-        return ""
-    return f"export CLAUDE_CONFIG_DIR={shlex.quote(d)}\n"
+    """Shell lines that set CLAUDE_CONFIG_DIR after the scripts clear every CLAUDE* variable.
+    An account that keeps its own projects folder holds the only copy of the transcript, so a session that
+    ran there stays there. Otherwise every account sees the transcript: the chooser picks the account with the
+    most room, and when it fails or prints no folder the session keeps the account it ran on (none for ~/.claude)."""
+    ran_on = None
+    if transcript:
+        projects = os.path.dirname(os.path.dirname(os.path.abspath(transcript)))
+        d = os.path.dirname(projects)
+        if os.path.basename(projects) == "projects" and os.path.realpath(d) != os.path.realpath(os.path.join(HOME, ".claude")):
+            ran_on = d
+            if not os.path.islink(projects):
+                return f"export CLAUDE_CONFIG_DIR={shlex.quote(d)}\n"
+    fallback = f" || export CLAUDE_CONFIG_DIR={shlex.quote(ran_on)}" if ran_on else ""
+    return f'acct=$({ACCOUNT_CMD} 2>/dev/null) && [ -d "$acct" ] && export CLAUDE_CONFIG_DIR="$acct"{fallback}\n'
 
 
 def permission_flag(mode, skip):
@@ -694,6 +705,7 @@ def write_overwatch_script():
     with open(script, "w") as f:
         f.write("#!/bin/bash -l\n"
                 "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
+                + account_line(None) +
                 "export GOAT_COLDSTART=off AGENT_COLDSTART=off\n"
                 f"cd {shlex.quote(d)} || cd ~\n"
                 f"claude{perm} --name overwatch '/lens overwatch'\n"
