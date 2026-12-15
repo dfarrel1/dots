@@ -424,6 +424,7 @@ def cmd_name(a):
 CAP_DIR = os.path.join(STATE, "context-cap")
 IDLE_SECS = 60           # a transcript written in the last minute is not idle
 HANDOFF_SETTLE_SECS = 30  # a handoff written in the last 30 seconds may still be growing
+HANDOFF_STALE_SECS = 600  # a session that worked over 10 minutes past its handoff is told again
 CAP_MAX_AGE = 86400      # markers older than a day are left alone
 HANDOFF_PROMPT = ("Your predecessor, session {sid}, reached {k}k tokens of context and wrote a handoff for you. "
                   "Read {path} first, then continue the work it describes.")
@@ -586,6 +587,12 @@ def context_restarts():
             p = session_transcript(sid)
             perm = permission_flag(summarize(p).get("permission_mode") if p else None,
                                    config().get("skip_permissions") is True)
+            if p and os.path.getmtime(p) - os.path.getmtime(handoff) > HANDOFF_STALE_SECS:
+                # It kept working after the handoff, so the handoff no longer describes it. Clear the
+                # marker: the cap tells it again on its next action, and it writes a current handoff.
+                os.remove(f)
+                cap_log(sid, "handoff older than the session's later work; marker cleared so the cap tells it again")
+                continue
             script = fresh_launcher(m, slug, perm)
             kind, pane = pane_of((live.get(sid) or {}).get("pid"))
             try:

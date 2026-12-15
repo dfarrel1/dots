@@ -221,6 +221,15 @@ got = open(calls).read()
 expect("L7: tmux respawned the pane with the script", "tmux respawn-pane -k -t %7 /bin/bash -l /s.sh" in got and "tmux rename-window -t %7 lead" in got)
 expect("L7: wezterm opened the script beside the old pane, named it, closed the old pane",
        "wezterm cli spawn --pane-id 17 -- /bin/bash -l /s.sh" in got and "wezterm cli set-tab-title --pane-id 42 lead" in got and "wezterm cli kill-pane --pane-id 17" in got)
+# L8: a session that worked on long after its handoff is told again, not restarted from it
+St = "e5" * 4 + "-0000-0000-0000-" + "0" * 12
+transcript(St); tp = os.path.join(home, ".claude", "projects", "-p", St + ".jsonl")
+HS = marker(St); open(HS, "w").write("h\n"); old(HS, 3 * 3600); old(tp, 120)
+live[St] = {"sessionId": St, "pid": 7070, "status": "idle"}
+inplace.clear(); sr.context_restarts()
+expect("L8: stale handoff: not restarted", inplace == [])
+expect("L8: stale handoff: marker cleared so the cap fires again", not os.path.exists(os.path.join(capdir, St + ".json")))
+expect("L8: logged", "marker cleared" in open(sr.CAP_LOG).read())
 # the keeper runs it on every tick
 ran = []
 sr.context_restarts = lambda: ran.append(1)

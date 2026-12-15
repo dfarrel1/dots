@@ -115,6 +115,10 @@ old session's folder and permission mode, told to read the handoff, where the ol
 | neither, on a Mac | a new iTerm2 tab with the old tab's name; once the old session is idle its tab is closed | `opened`, then `closed` |
 | neither, on Linux (the session has exited) | a new tmux window with the old name | `closed` |
 
+A session whose transcript was written more than 10 minutes after its handoff kept working past it, so the handoff
+no longer describes it: the keeper restarts nothing, clears the marker, and the cap tells the session again on its
+next action.
+
 The pane is found from the old session's tty (`tmux list-panes`, `wezterm cli list`). Every decision, and
 the reason a restart did not happen, is a line in `~/.claude/session-recover/context-cap/keeper.log`; the
 marker's `waiting` field says whether it waits for the handoff or for the session to go idle.
