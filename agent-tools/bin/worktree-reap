@@ -105,7 +105,8 @@ NOW="$(date +%s)"
 PLAN="$(mktemp)"; trap 'rm -f "$PLAN"' EXIT
 
 # mtime_of FILE — modification time in epoch seconds (BSD or GNU stat).
-mtime_of() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null; }
+# GNU first: on Linux `stat -f` prints file-system details to standard output.
+mtime_of() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
 
 # live_pids_in DIR — pids whose current directory is DIR or below it, as
 # "pid(comm)" words; empty when none. lsof where present (macOS, most Linux),
