@@ -31,7 +31,7 @@ run() { # run <session> <transcript> <event> [stop_hook_active]
   printf '{"session_id":"%s","transcript_path":"%s","hook_event_name":"%s","cwd":"%s","stop_hook_active":%s}' \
     "$1" "$2" "$3" "$W" "${4:-false}" | "$HOOK"
 }
-LINE() { echo "context is $1k: write your handoff to ~/.claude/handoffs/$2-$DATE.md now; the keeper restarts you from it"; }
+LINE() { echo "context is $1k: write your handoff to ~/.claude/handoffs/$2-$DATE.md now, then end your turn; once you are idle the keeper starts a fresh session from it in this pane"; }
 
 # 1. under the cap: nothing
 transcript "$W/a.jsonl" 10 150000 5000
@@ -75,8 +75,38 @@ rm "$HOME/.claude/lens/config.json"
 expect "missing transcript prints nothing" [ -z "$(run sj "$W/none.jsonl" UserPromptSubmit)" ]
 expect "bad JSON exits 0 quietly" [ -z "$(echo 'not json' | "$HOOK" 2>&1)" ]
 
-# 10. wired for UserPromptSubmit and Stop
-for ev in UserPromptSubmit Stop; do
+# 10. PostToolUse on the main thread: the line as additionalContext, once per session
+OUT="$(run sk "$W/b.jsonl" PostToolUse)"
+expect "PostToolUse gives the line as additionalContext (got: $OUT)" python3 -c "
+import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d=={'hookSpecificOutput':{'hookEventName':'PostToolUse','additionalContext':sys.argv[2]}} else 1)" "$OUT" "$(LINE 240 sk)"
+expect "PostToolUse fires once" [ -z "$(run sk "$W/b.jsonl" PostToolUse)" ]
+expect "a prompt after the PostToolUse line prints nothing" [ -z "$(run sk "$W/b.jsonl" UserPromptSubmit)" ]
+
+# 11. a subagent: its own transcript at <session>/subagents/agent-<id>.jsonl decides, and it is told
+#     to report and stop, once; the keeper's folder gets no marker for it
+runsub() { # runsub <session> <session transcript> <agent id> <event>
+  printf '{"session_id":"%s","transcript_path":"%s","hook_event_name":"%s","cwd":"%s","agent_id":"%s","agent_type":"general-purpose"}' \
+    "$1" "$2" "$4" "$W" "$3" | "$HOOK"
+}
+SUBLINE() { echo "context is $1k: finish the step you are on, then stop and report what you did, what you found and what is left, so the agent that started you can carry on"; }
+mkdir -p "$W/s1/subagents"
+transcript "$W/s1.jsonl" 10 100000 0
+transcript "$W/s1/subagents/agent-ag1.jsonl" 10 1000 0 250000
+transcript "$W/s1/subagents/agent-ag2.jsonl" 10 1000 0 90000
+OUT="$(runsub s1 "$W/s1.jsonl" ag1 PostToolUse)"
+expect "subagent over the cap is told to report and stop (got: $OUT)" python3 -c "
+import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d['hookSpecificOutput']['additionalContext']==sys.argv[2] else 1)" "$OUT" "$(SUBLINE 250)"
+expect "subagent told once" [ -z "$(runsub s1 "$W/s1.jsonl" ag1 PostToolUse)" ]
+expect "subagent under the cap prints nothing" [ -z "$(runsub s1 "$W/s1.jsonl" ag2 PostToolUse)" ]
+expect "no keeper marker for the session" [ ! -f "$HOME/.claude/session-recover/context-cap/s1.json" ]
+expect "subagent marker kept apart from the keeper's" [ -f "$HOME/.claude/session-recover/context-cap/subagents/ag1" ]
+expect "subagent with no transcript prints nothing" [ -z "$(runsub s1 "$W/s1.jsonl" ag3 PostToolUse)" ]
+cp "$W/s1/subagents/agent-ag1.jsonl" "$W/s1/subagents/agent-ag5.jsonl"
+expect "subagent read from its own transcript_path" [ -n "$(runsub s1 "$W/s1/subagents/agent-ag5.jsonl" ag5 PostToolUse)" ]
+expect "a subagent's Stop event prints nothing" [ -z "$(runsub s1 "$W/s1.jsonl" ag2 Stop)" ]
+
+# 12. wired for UserPromptSubmit, PostToolUse and Stop
+for ev in UserPromptSubmit PostToolUse Stop; do
   expect "wired on $ev" python3 -c "
 import json,sys; d=json.load(open('$PLUGIN_ROOT/hooks/hooks.json'))
 sys.exit(0 if any('context-cap.sh' in h['command'] for e in d['hooks']['$ev'] for h in e['hooks']) else 1)"

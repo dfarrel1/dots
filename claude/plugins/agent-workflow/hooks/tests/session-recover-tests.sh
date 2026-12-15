@@ -103,6 +103,8 @@ close_ok = [True]
 sr.close_tab = lambda pid: closed.append(pid) or close_ok[0]
 live = {}
 sr.live_sessions = lambda: live
+sr.pane_of = lambda pid: (None, None)  # L6 covers the iTerm2 path; L7 the panes
+sr.no_iterm = lambda: False
 capdir = os.path.join(sr.STATE, "context-cap"); os.makedirs(capdir, exist_ok=True)
 def marker(sid, age=0):
     h = os.path.join(home, ".claude", "handoffs", f"{sid}-2026-12-03.md")
@@ -157,6 +159,77 @@ expect("L6: dead old session: fresh one opened, nothing closed", any(HF in o[0] 
 G = "a1" * 4 + "-0000-0000-0000-" + "0" * 12
 transcript(G); HG = marker(G, age=2 * 86400); open(HG, "w").write("h\n"); old(HG)
 opened.clear(); sr.context_restarts(); expect("L6: stale marker ignored", not any(HG in o[0] for o in opened))
+# L7: a session in a tmux or WezTerm pane is replaced in place, in one pass, once idle
+inplace = []
+fail_pane = [None]
+def fake_inplace(kind, pane, script, name):
+    if fail_pane[0]: raise RuntimeError(fail_pane[0])
+    inplace.append((kind, pane, open(script).read(), name)); return True
+sr.restart_in_place = fake_inplace
+sr.pane_of = lambda pid: ("tmux", "%7") if pid == 7070 else (("wezterm", "17") if pid == 1717 else (None, None))
+T = "b2" * 4 + "-0000-0000-0000-" + "0" * 12
+transcript(T); old(os.path.join(home, ".claude", "projects", "-p", T + ".jsonl"))
+HT = marker(T); open(HT, "w").write("h\n"); old(HT)
+live[T] = {"sessionId": T, "pid": 7070, "status": "busy"}
+opened.clear(); closed.clear()
+sr.context_restarts(); expect("L7: busy: not restarted", inplace == [])
+mk = json.load(open(os.path.join(capdir, T + ".json")))
+expect("L7: the marker says what it waits for", mk.get("waiting") == "idle")
+live[T]["status"] = "idle"
+fail_pane[0] = "no server running"
+sr.context_restarts(); expect("L7: a failed respawn leaves the marker told", state(T) is None and inplace == [])
+log = open(sr.CAP_LOG).read()
+expect("L7: the failure is logged with its reason", "no server running" in log)
+fail_pane[0] = None
+sr.context_restarts()
+expect("L7: idle in a tmux pane: respawned in place", len(inplace) == 1 and inplace[0][:2] == ("tmux", "%7") and HT in inplace[0][2])
+mk = json.load(open(os.path.join(capdir, T + ".json")))
+expect("L7: closed in one pass, via tmux, no iTerm2 tab", mk.get("state") == "closed" and mk.get("via") == "tmux" and opened == [] and closed == [])
+sr.context_restarts(); expect("L7: done once", len(inplace) == 1)
+Wz = "c3" * 4 + "-0000-0000-0000-" + "0" * 12
+transcript(Wz); old(os.path.join(home, ".claude", "projects", "-p", Wz + ".jsonl"))
+HW = marker(Wz); open(HW, "w").write("h\n"); old(HW)
+live[Wz] = {"sessionId": Wz, "pid": 1717, "status": "idle"}
+sr.context_restarts(); expect("L7: idle in a WezTerm pane: replaced in place", inplace[-1][:2] == ("wezterm", "17") and state(Wz) == "closed")
+# no pane and no iTerm2 (Linux): a new tmux window
+ran_cmds = []
+class FakeSub:
+    def __init__(self, real): self.real = real
+    def run(self, cmd, **kw):
+        ran_cmds.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    def __getattr__(self, a): return getattr(self.real, a)
+real_sub = sr.subprocess
+sr.subprocess = FakeSub(real_sub); sr.no_iterm = lambda: True
+N = "d4" * 4 + "-0000-0000-0000-" + "0" * 12
+transcript(N); HN = marker(N); open(HN, "w").write("h\n"); old(HN)
+opened.clear(); sr.context_restarts()
+expect("L7: gone, no iTerm2: a new tmux window", any(c[:3] == ["tmux", "new-window", "-d"] for c in ran_cmds) and opened == [] and state(N) == "closed")
+sr.subprocess = real_sub; sr.no_iterm = lambda: False
+# restart_in_place drives the real commands: fake tmux and wezterm on PATH record their arguments
+bindir = os.path.join(home, "fakebin"); os.makedirs(bindir, exist_ok=True)
+calls = os.path.join(home, "calls.txt")
+for tool, out in (("tmux", ""), ("wezterm", "42")):
+    with open(os.path.join(bindir, tool), "w") as fh:
+        fh.write(f"#!/bin/sh\necho {tool} \"$@\" >> {calls}\n" + (f"[ \"$2\" = spawn ] && echo {out}\n" if out else "") + "exit 0\n")
+    os.chmod(os.path.join(bindir, tool), 0o755)
+os.environ["PATH"] = bindir + os.pathsep + os.environ["PATH"]
+sr.restart_in_place = load("session-recover").restart_in_place
+expect("L7: tmux respawn-pane", sr.restart_in_place("tmux", "%7", "/s.sh", "lead") is True)
+expect("L7: wezterm spawn, title, kill", sr.restart_in_place("wezterm", "17", "/s.sh", "lead") is True)
+got = open(calls).read()
+expect("L7: tmux respawned the pane with the script", "tmux respawn-pane -k -t %7 /bin/bash -l /s.sh" in got and "tmux rename-window -t %7 lead" in got)
+expect("L7: wezterm opened the script beside the old pane, named it, closed the old pane",
+       "wezterm cli spawn --pane-id 17 -- /bin/bash -l /s.sh" in got and "wezterm cli set-tab-title --pane-id 42 lead" in got and "wezterm cli kill-pane --pane-id 17" in got)
+# L8: a session that worked on long after its handoff is told again, not restarted from it
+St = "e5" * 4 + "-0000-0000-0000-" + "0" * 12
+transcript(St); tp = os.path.join(home, ".claude", "projects", "-p", St + ".jsonl")
+HS = marker(St); open(HS, "w").write("h\n"); old(HS, 3 * 3600); old(tp, 120)
+live[St] = {"sessionId": St, "pid": 7070, "status": "idle"}
+inplace.clear(); sr.context_restarts()
+expect("L8: stale handoff: not restarted", inplace == [])
+expect("L8: stale handoff: marker cleared so the cap fires again", not os.path.exists(os.path.join(capdir, St + ".json")))
+expect("L8: logged", "marker cleared" in open(sr.CAP_LOG).read())
 # the keeper runs it on every tick
 ran = []
 sr.context_restarts = lambda: ran.append(1)
