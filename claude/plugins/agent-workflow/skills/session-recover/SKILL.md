@@ -98,17 +98,26 @@ unless `"skip_permissions": true`.
 Every call re-reads the whole context, so a long session costs more per call the longer it runs. The
 agent-workflow hook `hooks/context-cap.sh` (UserPromptSubmit, PostToolUse and Stop) reads the session's context from its
 transcript (input + cache read + cache write of the newest assistant message). Past the cap it tells the session
-once: `context is <N>k: write your handoff to ~/.claude/handoffs/<session>-<date>.md now; the keeper restarts you
-from it`, and records `~/.claude/session-recover/context-cap/<session>.json`. PostToolUse reaches a session that works for hours without a prompt or a stop, such as a lead or a loop.
+once: `context is <N>k: write your handoff to ~/.claude/handoffs/<session>-<date>.md now, then end your turn; once
+you are idle the keeper starts a fresh session from it in this pane`, and records `~/.claude/session-recover/context-cap/<session>.json`. PostToolUse reaches a session that works for hours without a prompt or a stop, such as a lead or a loop.
 
 A subagent cannot be restarted from a handoff. Past the cap, read from its own transcript (`<session>/subagents/agent-<agent_id>.jsonl`), it is told once to finish the step it is on, then stop and report what it did, what it found and what is left. Its marker is `~/.claude/session-recover/context-cap/subagents/<agent_id>`, which the keeper does not read.
 
-On each pass the Mac keeper, for each marker under a day old:
+On each pass the keeper (`session-recover keep-names`, on the Mac and on a Linux host alike), for each
+marker under a day old, waits for the handoff file, unchanged for 30 seconds, and the old session idle
+(registry not busy, transcript unchanged for a minute). Then it starts a fresh session (not a resume) in the
+old session's folder and permission mode, told to read the handoff, where the old session ran:
 
-| State | Keeper waits for | Then |
+| Old session runs in | The keeper | State |
 |---|---|---|
-| told | the handoff file, unchanged for 30 seconds, and the old session idle (registry not busy, transcript unchanged for a minute) | starts a fresh session (not a resume) in the old session's folder and permission mode, in a tab with the old tab's name, told to read the handoff; state `opened` |
-| opened | the old session idle | closes the old session's tab; state `closed` |
+| a tmux pane | `tmux respawn-pane -k` with the fresh session, window renamed to the old name | `closed` |
+| a WezTerm pane | `wezterm cli spawn` beside it in the same window, tab titled with the old name, old pane killed | `closed` |
+| neither, on a Mac | a new iTerm2 tab with the old tab's name; once the old session is idle its tab is closed | `opened`, then `closed` |
+| neither, on Linux (the session has exited) | a new tmux window with the old name | `closed` |
+
+The pane is found from the old session's tty (`tmux list-panes`, `wezterm cli list`). Every decision, and
+the reason a restart did not happen, is a line in `~/.claude/session-recover/context-cap/keeper.log`; the
+marker's `waiting` field says whether it waits for the handoff or for the session to go idle.
 
 Threshold: `AGENT_CONTEXT_CAP` (`150k`, `300000`; `off` disables), else `"context_cap"` in
 `~/.claude/lens/config.json`, else 200k.

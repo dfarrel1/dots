@@ -35,9 +35,10 @@
       (override: SESSION_RECOVER_OVERWATCH_DIR or "overwatch_dir" in the config).
 
   Context cap: hooks/context-cap.sh tells a session past 200k tokens of context (AGENT_CONTEXT_CAP, or
-      "context_cap" in the config; off disables) to write ~/.claude/handoffs/<session>-<date>.md. The keeper
-      then starts a fresh session from that handoff in a tab with the same name, and closes the old
-      session's tab once it is idle.
+      "context_cap" in the config; off disables) to write ~/.claude/handoffs/<session>-<date>.md. Once the
+      session is idle the keeper starts a fresh session from that handoff where the old one ran: in the
+      same tmux pane, in the same WezTerm window (the old pane closed), or else in a new iTerm2 tab. Each
+      decision is logged to ~/.claude/session-recover/context-cap/keeper.log.
 
   session-recover keep-names [--once] [--every 5] [--no-overwatch]
       Keep iTerm2 tab names: its built-in Claude trigger retitles tabs "Chat". `open` records
@@ -345,6 +346,8 @@ end tell"""
 
 
 def keep_names_once(verbose=False):
+    if no_iterm():  # tab names are an iTerm2 matter; on Linux the keeper still runs restarts and publish
+        return 0
     names = load_names()
     if not names:
         return 0
@@ -413,8 +416,11 @@ def cmd_name(a):
 # ── context cap: restart a long session from its handoff ──
 # hooks/context-cap.sh tells a session past the cap (default 200k tokens) to write its handoff to
 # ~/.claude/handoffs/<session>-<date>.md and leaves ~/.claude/session-recover/context-cap/<session>.json.
-# Each keeper pass moves a marker on: told -> opened (a fresh session started from the handoff, in a
-# tab with the old tab's name) -> closed (the old session's tab closed, only once it is idle).
+# Each keeper pass moves a marker on, once the handoff is written and the session is idle. A session in a
+# tmux or WezTerm pane is replaced in place: told -> closed (tmux respawns the pane with the fresh session;
+# WezTerm opens it as a tab in the same window and closes the old pane). Any other session goes
+# told -> opened (a fresh session in a new iTerm2 tab with the old tab's name) -> closed (the old tab closed
+# once idle). Every decision is logged to context-cap/keeper.log.
 CAP_DIR = os.path.join(STATE, "context-cap")
 IDLE_SECS = 60           # a transcript written in the last minute is not idle
 HANDOFF_SETTLE_SECS = 30  # a handoff written in the last 30 seconds may still be growing
@@ -480,6 +486,74 @@ def close_tab(pid):
     return r.stdout.strip() == "closed"
 
 
+CAP_LOG = os.path.join(CAP_DIR, "keeper.log")
+
+
+def cap_log(sid, msg):
+    """One line per keeper decision, so a restart that does not happen says why."""
+    try:
+        os.makedirs(CAP_DIR, exist_ok=True)
+        with open(CAP_LOG, "a") as f:
+            f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {sid[:8]} {msg}\n")
+    except Exception:
+        pass
+
+
+def pane_of(pid):
+    """The terminal pane a process runs in, found by its tty: ("tmux", "%12"), ("wezterm", "17"),
+    or (None, None) when neither tmux nor WezTerm shows that tty."""
+    if not pid or not pid_alive(pid):
+        return None, None
+    tty = subprocess.run(["ps", "-o", "tty=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    if not tty or tty in ("?", "??"):
+        return None, None
+    dev = tty if tty.startswith("/dev/") else "/dev/" + tty
+    try:
+        r = subprocess.run(["tmux", "list-panes", "-a", "-F", "#{pane_id} #{pane_tty}"],
+                           capture_output=True, text=True, timeout=10)
+        for line in r.stdout.splitlines():
+            pane, _, t = line.partition(" ")
+            if t == dev:
+                return "tmux", pane
+    except Exception:
+        pass
+    try:
+        r = subprocess.run(["wezterm", "cli", "list", "--format", "json"], capture_output=True, text=True, timeout=10)
+        for p in json.loads(r.stdout or "[]"):
+            if p.get("tty_name") == dev:
+                return "wezterm", str(p.get("pane_id"))
+    except Exception:
+        pass
+    return None, None
+
+
+def no_iterm():
+    """True where iTerm2 cannot exist (Linux): a session with no pane gets a new tmux window."""
+    return sys.platform.startswith("linux")
+
+
+def restart_in_place(kind, pane, script, name):
+    """Replace the session in its own pane: tmux respawns the pane with the fresh session; WezTerm
+    opens the fresh session as a tab in the same window and closes the old pane. True when done."""
+    cmd = ["/bin/bash", "-l", script]
+    if kind == "tmux":
+        r = subprocess.run(["tmux", "respawn-pane", "-k", "-t", pane] + cmd, capture_output=True, text=True)
+        if r.returncode == 0:
+            subprocess.run(["tmux", "rename-window", "-t", pane, name], capture_output=True)
+            return True
+        raise RuntimeError("tmux respawn-pane: " + r.stderr.strip())
+    if kind == "wezterm":
+        r = subprocess.run(["wezterm", "cli", "spawn", "--pane-id", pane, "--"] + cmd,
+                           capture_output=True, text=True, timeout=60)
+        new = r.stdout.strip()
+        if r.returncode or not new:
+            raise RuntimeError("wezterm cli spawn: " + r.stderr.strip())
+        subprocess.run(["wezterm", "cli", "set-tab-title", "--pane-id", new, name], capture_output=True)
+        subprocess.run(["wezterm", "cli", "kill-pane", "--pane-id", pane], capture_output=True)
+        return True
+    return False
+
+
 def context_restarts():
     """One pass over the context-cap markers (see above)."""
     files = glob.glob(os.path.join(CAP_DIR, "*.json"))
@@ -496,19 +570,52 @@ def context_restarts():
             continue
         if st is None:
             if not os.path.isfile(handoff) or now - os.path.getmtime(handoff) < HANDOFF_SETTLE_SECS:
+                if m.get("waiting") != "handoff":
+                    m["waiting"] = "handoff"
+                    json.dump(m, open(f, "w"))
+                    cap_log(sid, "told; waiting for its handoff")
                 continue
             if not session_idle(sid, live):
+                if m.get("waiting") != "idle":
+                    m["waiting"] = "idle"
+                    json.dump(m, open(f, "w"))
+                    cap_log(sid, "handoff written; waiting for the session to go idle")
                 continue
             name = names.get(sid) or (live.get(sid) or {}).get("name") or sid[:8]
             slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-")[:40] or sid[:8]
             p = session_transcript(sid)
             perm = permission_flag(summarize(p).get("permission_mode") if p else None,
                                    config().get("skip_permissions") is True)
-            if not open_tab(fresh_launcher(m, slug, perm), name):
+            script = fresh_launcher(m, slug, perm)
+            kind, pane = pane_of((live.get(sid) or {}).get("pid"))
+            try:
+                if kind and restart_in_place(kind, pane, script, name):
+                    remember_name(slug, name)
+                    m["state"], m["opened_at"], m["closed_at"], m["slug"], m["via"] = "closed", now, now, slug, kind
+                    json.dump(m, open(f, "w"))
+                    cap_log(sid, f"restarted in place ({kind} pane {pane})")
+                    continue
+            except Exception as e:
+                cap_log(sid, f"restart in {kind} pane {pane} failed: {e}")
+                continue
+            if no_iterm():  # no pane and no iTerm2: a new tmux window
+                r = subprocess.run(["tmux", "new-window", "-d", "-n", name, "/bin/bash", "-l", script],
+                                   capture_output=True, text=True)
+                if r.returncode:
+                    cap_log(sid, "tmux new-window failed: " + r.stderr.strip())
+                    continue
+                remember_name(slug, name)
+                m["state"], m["opened_at"], m["closed_at"], m["slug"], m["via"] = "closed", now, now, slug, "tmux-window"
+                json.dump(m, open(f, "w"))
+                cap_log(sid, "session gone; started a fresh one in a new tmux window")
+                continue
+            if not open_tab(script, name):
+                cap_log(sid, "could not open an iTerm2 tab")
                 continue
             remember_name(slug, name)
-            m["state"], m["opened_at"], m["slug"] = "opened", now, slug
+            m["state"], m["opened_at"], m["slug"], m["via"] = "opened", now, slug, "iterm"
             json.dump(m, open(f, "w"))
+            cap_log(sid, "opened a fresh session in a new iTerm2 tab")
         if sid in live and not session_idle(sid, live):
             continue
         if sid not in live or close_tab(live[sid].get("pid")):

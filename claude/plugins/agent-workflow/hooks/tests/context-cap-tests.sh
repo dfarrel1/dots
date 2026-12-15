@@ -31,7 +31,7 @@ run() { # run <session> <transcript> <event> [stop_hook_active]
   printf '{"session_id":"%s","transcript_path":"%s","hook_event_name":"%s","cwd":"%s","stop_hook_active":%s}' \
     "$1" "$2" "$3" "$W" "${4:-false}" | "$HOOK"
 }
-LINE() { echo "context is $1k: write your handoff to ~/.claude/handoffs/$2-$DATE.md now; the keeper restarts you from it"; }
+LINE() { echo "context is $1k: write your handoff to ~/.claude/handoffs/$2-$DATE.md now, then end your turn; once you are idle the keeper starts a fresh session from it in this pane"; }
 
 # 1. under the cap: nothing
 transcript "$W/a.jsonl" 10 150000 5000

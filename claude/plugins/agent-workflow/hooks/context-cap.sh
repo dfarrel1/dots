@@ -94,7 +94,8 @@ try:
     os.makedirs(os.path.dirname(handoff), exist_ok=True)
     json.dump({"session": sid, "handoff": handoff, "cwd": hin.get("cwd") or "", "tokens": n,
                "transcript": path, "at": time.time()}, open(marker, "w"))
-    line = f"context is {round(n / 1000)}k: write your handoff to ~/.claude/handoffs/{sid}-{date}.md now; the keeper restarts you from it"
+    line = (f"context is {round(n / 1000)}k: write your handoff to ~/.claude/handoffs/{sid}-{date}.md now, then end your turn; "
+            "once you are idle the keeper starts a fresh session from it in this pane")
     if event == "Stop":
         print(json.dumps({"decision": "block", "reason": line}))
     elif event == "PostToolUse":
