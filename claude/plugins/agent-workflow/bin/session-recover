@@ -49,12 +49,15 @@ To change it, tell a session "change session-recover: <what you want>".
 
 Every tab starts with CLAUDE*/VSCODE*/TERM_PROGRAM* variables cleared: a claude
 started from inside another claude inherits CLAUDE_CODE_CHILD_SESSION and turns
-transcript saving off, which loses the session again on the next crash.
+transcript saving off, which loses the session again on the next crash. A session that ran on
+another account (a transcript under ~/.claude-*/projects) then gets CLAUDE_CONFIG_DIR set back to
+that account's folder, so it restarts on the account it ran on. A context-cap restart takes the account
+from its cap record; a resume takes it from the transcript's folder, which names it only when that account
+keeps its own projects folder (not a link to ~/.claude/projects).
 """
 import argparse, glob, json, os, re, shlex, subprocess, sys, time
 
 HOME = os.path.expanduser("~")
-PROJECTS = os.path.join(HOME, ".claude", "projects")
 SESSIONS = os.path.join(HOME, ".claude", "sessions")
 STATE = os.path.join(HOME, ".claude", "session-recover")
 LENS_CONFIG = os.path.join(HOME, ".claude", "lens", "config.json")
@@ -168,7 +171,7 @@ def cmd_scan(a):
     live, reg, me = live_sessions(), registry_cwd(), os.environ.get("CLAUDE_CODE_SESSION_ID")
     cutoff = time.time() - a.hours * 3600
     rows = []
-    for p in glob.glob(os.path.join(PROJECTS, "*", "*.jsonl")):
+    for p in transcripts(os.path.join("*", "*.jsonl")):
         sid = os.path.basename(p)[:-6]
         if os.path.getmtime(p) < cutoff or sid in live or sid == me or os.path.getsize(p) < 20000:
             continue
@@ -191,6 +194,41 @@ def cmd_scan(a):
         print(f"   last said:   {said[:600]}\n")
 
 
+def transcripts(pattern):
+    """Transcripts matching projects/<pattern> in ~/.claude and every ~/.claude-acct-<name> account folder,
+    each once, at its real path: an account whose projects folder links to ~/.claude/projects adds nothing.
+    So the path names the account only where the account keeps its own projects folder; a context-cap
+    record's "transcript" names it always (the hook reports it under the session's CLAUDE_CONFIG_DIR)."""
+    dirs = [os.path.join(HOME, ".claude")] + [d for d in sorted(glob.glob(os.path.join(HOME, ".claude-acct-*")))
+                                             if not d.endswith(".lock")]
+    seen, out = set(), []
+    for d in dirs:
+        for p in sorted(glob.glob(os.path.join(d, "projects", pattern))):
+            rp = os.path.realpath(p)
+            if rp not in seen:
+                seen.add(rp)
+                out.append(rp)
+    return out
+
+
+def session_transcript(sid):
+    """The session's transcript in any account folder; the newest when more than one has it."""
+    paths = transcripts(os.path.join("*", sid + ".jsonl"))
+    return max(paths, key=os.path.getmtime) if paths else None
+
+
+def account_line(transcript):
+    """`export CLAUDE_CONFIG_DIR=...` for a session that ran on an account other than ~/.claude, else "".
+    The scripts clear every CLAUDE* variable first, so without this a restart lands on the default account."""
+    if not transcript:
+        return ""
+    projects = os.path.dirname(os.path.dirname(os.path.abspath(transcript)))
+    d = os.path.dirname(projects)
+    if os.path.basename(projects) != "projects" or os.path.realpath(d) == os.path.realpath(os.path.join(HOME, ".claude")):
+        return ""
+    return f"export CLAUDE_CONFIG_DIR={shlex.quote(d)}\n"
+
+
 def permission_flag(mode, skip):
     """The permission argument for a resumed session: skip only when asked, else the recorded mode."""
     if skip:
@@ -200,7 +238,7 @@ def permission_flag(mode, skip):
     return ""
 
 
-def launcher(sid, cwd, kick, prompt_file, perm=""):
+def launcher(sid, cwd, kick, prompt_file, perm="", transcript=None):
     os.makedirs(STATE, exist_ok=True)
     path = os.path.join(STATE, f"resume-{sid}.sh")
     cmd = f"claude --resume {sid}{perm}"
@@ -209,6 +247,7 @@ def launcher(sid, cwd, kick, prompt_file, perm=""):
     with open(path, "w") as f:
         f.write("#!/bin/bash -l\n"
                 "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
+                + account_line(transcript) +
                 f"cd {shlex.quote(cwd)} || exit 1\n{cmd}\nexec bash -l\n")
     os.chmod(path, 0o755)
     return path
@@ -285,18 +324,18 @@ def plan_open(lines, prompt_file, skip=False, allow_kick=False):
         if sid in live:
             print(f"skip {sid}: already running (pid {live[sid].get('pid')}); close it first")
             continue
-        paths = glob.glob(os.path.join(PROJECTS, "*", sid + ".jsonl"))
-        if not paths:
+        path = session_transcript(sid)
+        if not path:
             print(f"skip {sid}: no transcript found")
             continue
-        summary = summarize(paths[0])
-        info = {"path": paths[0], "first_cwd": summary["first_cwd"]}
+        summary = summarize(path)
+        info = {"path": path, "first_cwd": summary["first_cwd"]}
         cwd = project_dir(sid, info, reg)
         kick = mode == "kick" and allow_kick
         if mode == "kick" and not allow_kick:
             print(f"note {sid[:8]}: kick needs --kick (or \"auto_kick\": true in {LENS_CONFIG}); resuming idle")
         perm = permission_flag(summary.get("permission_mode"), skip)
-        specs.append((launcher(sid, cwd, kick, prompt_file, perm), name or sid[:8]))
+        specs.append((launcher(sid, cwd, kick, prompt_file, perm, path), name or sid[:8]))
         remember_name(sid, name or sid[:8])
         print(f"open {sid[:8]}  {name:30s} {'kick' if kick else 'idle'}  {perm.strip() or 'default permissions'}  {cwd}")
     return specs
@@ -430,11 +469,6 @@ HANDOFF_PROMPT = ("Your predecessor, session {sid}, reached {k}k tokens of conte
                   "Read {path} first, then continue the work it describes.")
 
 
-def session_transcript(sid):
-    paths = glob.glob(os.path.join(PROJECTS, "*", sid + ".jsonl"))
-    return paths[0] if paths else None
-
-
 def session_idle(sid, live):
     """Not running, or running with the registry not saying busy and no transcript write in IDLE_SECS."""
     d = live.get(sid)
@@ -456,6 +490,7 @@ def fresh_launcher(m, slug, perm):
     with open(path, "w") as f:
         f.write("#!/bin/bash -l\n"
                 "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
+                + account_line(m.get("transcript") or session_transcript(sid)) +
                 f"cd {shlex.quote(cwd)} || exit 1\n"
                 f"claude --name {shlex.quote(slug)}{perm} {shlex.quote(prompt)}\n"
                 "exec bash -l\n")
@@ -778,13 +813,13 @@ def publish_once(verbose=False):
         sent = {}
     n = 0
     for sid, d in reg.items():
-        paths = glob.glob(os.path.join(PROJECTS, "*", sid + ".jsonl"))
-        if not paths:
+        path = session_transcript(sid)
+        if not path:
             continue
-        mtime = os.path.getmtime(paths[0])
+        mtime = os.path.getmtime(path)
         if sent.get(sid) == mtime:
             continue  # nothing new since the last report
-        info = summarize_tail(paths[0])
+        info = summarize_tail(path)
         label = names.get(sid) or (d.get("name") if d.get("name") and not re.match(r"^[a-z]+-[0-9a-f]{2}$", d.get("name", "")) else "") \
             or f"{os.path.basename(d.get('cwd', '') or '?')} · {info['last_prompt'][:30]}"
         rec = {"sessionId": sid, "session": label, "machine": machine_name(), "cwd": d.get("cwd", ""),

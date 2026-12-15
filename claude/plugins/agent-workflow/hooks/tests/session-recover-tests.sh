@@ -230,6 +230,44 @@ inplace.clear(); sr.context_restarts()
 expect("L8: stale handoff: not restarted", inplace == [])
 expect("L8: stale handoff: marker cleared so the cap fires again", not os.path.exists(os.path.join(capdir, St + ".json")))
 expect("L8: logged", "marker cleared" in open(sr.CAP_LOG).read())
+# L9: a session on another account (CLAUDE_CONFIG_DIR=~/.claude-acct-travel) restarts on that account
+acct = os.path.join(home, ".claude-acct-travel")
+def travel_transcript(sid, mode=None):
+    d = os.path.join(acct, "projects", "-p"); os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, sid + ".jsonl"), "w") as f:
+        f.write(json.dumps({"type": "user", "cwd": home, "message": {"content": "hi"}, **({"permissionMode": mode} if mode else {})}) + "\n")
+    return os.path.join(d, sid + ".jsonl")
+def exports_after_unset(s):
+    i, j = s.find("unset"), s.find(f"export CLAUDE_CONFIG_DIR={acct}\n")
+    return 0 <= i < j
+Tr = "f6" * 4 + "-0000-0000-0000-" + "0" * 12
+tt = travel_transcript(Tr, "plan"); old(tt)
+expect("L9: session_transcript finds a transcript in another account", sr.session_transcript(Tr) == tt)
+HTr = marker(Tr); open(HTr, "w").write("h\n"); old(HTr)
+mk = json.load(open(os.path.join(capdir, Tr + ".json"))); mk["transcript"] = tt
+json.dump(mk, open(os.path.join(capdir, Tr + ".json"), "w"))
+s = open(sr.fresh_launcher(mk, "lane", "")).read()
+expect("L9: fresh session exports the cap record's account after clearing CLAUDE*", exports_after_unset(s))
+live[Tr] = {"sessionId": Tr, "pid": 7070, "status": "idle"}
+sr.restart_in_place = fake_inplace
+inplace.clear(); sr.context_restarts()
+expect("L9: in-place restart keeps the account and the permission mode",
+       len(inplace) == 1 and exports_after_unset(inplace[0][2]) and "--permission-mode plan" in inplace[0][2])
+live.pop(Tr)
+expect("L9: resume script exports the account", exports_after_unset(script_for(Tr)))
+# an account whose projects folder links to ~/.claude/projects: the cap record still names the account,
+# and the lookup lists each transcript once at its real path; a <name>.lock folder is not an account
+linked = os.path.join(home, ".claude-acct-army"); os.makedirs(linked)
+os.symlink(os.path.join(home, ".claude", "projects"), os.path.join(linked, "projects"))
+os.makedirs(os.path.join(home, ".claude-acct-army.lock", "projects", "-p"))
+real_a = os.path.join(home, ".claude", "projects", "-p", A + ".jsonl")
+open(os.path.join(home, ".claude-acct-army.lock", "projects", "-p", A + ".jsonl"), "w").write(open(real_a).read())
+expect("L9: linked account and .lock folder: one transcript, its real path", sr.session_transcript(A) == real_a
+       and sum(p.endswith(A + ".jsonl") for p in sr.transcripts(os.path.join("*", "*.jsonl"))) == 1)
+s = open(sr.fresh_launcher({"session": A, "handoff": "h", "transcript": os.path.join(linked, "projects", "-p", A + ".jsonl")}, "a", "")).read()
+expect("L9: linked account: the cap record's path keeps it", f"export CLAUDE_CONFIG_DIR={linked}\n" in s)
+expect("L9: a ~/.claude session exports nothing", "CLAUDE_CONFIG_DIR" not in script_for(A)
+       and "CLAUDE_CONFIG_DIR" not in open(sr.fresh_launcher({"session": A, "handoff": "h", "transcript": os.path.join(home, ".claude", "projects", "-p", A + ".jsonl")}, "a", "")).read())
 # the keeper runs it on every tick
 ran = []
 sr.context_restarts = lambda: ran.append(1)
