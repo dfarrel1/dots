@@ -627,10 +627,25 @@ async function busArgs($: any): Promise<string[]> {
   }
   return b ? ['--bus', b] : []
 }
+// What the bus holds for a topic, newest message per session, from the cache that `lens-bus-cache`
+// (agent-workflow/bin) writes for the whole computer to ~/.claude/lens/bus-cache/<bus>/<topic>.jsonl. No session runs
+// `abus tail` itself. With no cache, or one over two minutes old (no timer on this computer), this kicks one
+// refresh in the background (it exits at once while another runs or the cache is fresh) and reads what is there.
+let busCacheDir = ''
+async function busCache($: any, topic: string): Promise<string> {
+  if (!busCacheDir) busCacheDir = `${(await sh($, ['printenv', 'HOME'])).stdout.trim()}/.claude/lens/bus-cache`
+  const bus = (await busArgs($))[1]
+  if (!bus || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(bus)) return ''
+  const file = `${busCacheDir}/${bus}/${topic}.jsonl`
+  let text = ''
+  try { text = await $.fs.read(file) } catch {}
+  const r = await sh($, ['sh', '-c', `[ -f "${file}" ] && [ -z "$(find "${file}" -mmin -2)" ] || [ ! -f "${file}" ] && echo stale`])
+  if (r.stdout.trim() === 'stale') void sh($, ['sh', '-c', 'command -v lens-bus-cache >/dev/null 2>&1 && { nohup lens-bus-cache --bus "$0" >/dev/null 2>&1 & }; true', bus])
+  return text
+}
 async function busSessions($: any): Promise<(SessionMap & { host: string })[]> {
-  const r = await sh($, ['abus', 'tail', ...(await busArgs($)), '--format', 'json', '--topic', 'lens-session'])
   const latest = new Map<string, SessionMap & { host: string }>()
-  for (const line of r.stdout.split('\n')) {
+  for (const line of (await busCache($, 'lens-session')).split('\n')) {
     try {
       const env = JSON.parse(line)
       const d = JSON.parse(env.msg)
@@ -651,9 +666,8 @@ async function busPost($: any, topic: string, payload: unknown) {
   void sh($, ['abus', 'post', ...(await busArgs($)), '--topic', topic, '--level', 'info', JSON.stringify(payload)])
 }
 async function busMaps($: any): Promise<(SessionMap & { host: string })[]> {
-  const r = await sh($, ['abus', 'tail', ...(await busArgs($)), '--format', 'json', '--topic', 'lens-map'])
   const latest = new Map<string, SessionMap & { host: string }>()
-  for (const line of r.stdout.split('\n')) {
+  for (const line of (await busCache($, 'lens-map')).split('\n')) {
     try {
       const env = JSON.parse(line)
       const m = JSON.parse(env.msg)

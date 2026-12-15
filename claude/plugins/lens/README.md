@@ -90,7 +90,10 @@ that went quiet with work unfinished.
 progress bar of its mainline, the current step, active or idle for how long, its ETA, and a short written summary of
 what is moving, what is stuck and what needs you. Work maps travel between computers on an agent bus (abus): the bus named in `~/.claude/lens/config.json`
 (`{"bus": "lens"}`), or `/lens bus <name>`. Use a bus of its own that no repository declares, so its traffic is never
-injected into sessions. Each computer also runs `session-recover publish` (the Mac keeper does it every 5 minutes; on
+injected into sessions. Sessions never read the bus themselves: `lens-bus-cache` (agent-workflow/bin) reads it once for
+the computer and keeps the newest message per session in `~/.claude/lens/bus-cache/<bus>/`, which lens reads. Run it
+from a timer every 30 s (on Linux: a user `lens-bus-cache.timer` with `OnUnitActiveSec=30s`); without one, the first
+session that finds the cache over two minutes old starts a refresh. Each computer also runs `session-recover publish` (the Mac keeper does it every 5 minutes; on
 Linux a user service), so every live session on every computer appears in the overview, with its full work map where
 lens has built one and a basic report (last prompt, last reply, idle time) otherwise.
 
