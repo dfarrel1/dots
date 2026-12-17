@@ -230,6 +230,35 @@ inplace.clear(); sr.context_restarts()
 expect("L8: stale handoff: not restarted", inplace == [])
 expect("L8: stale handoff: marker cleared so the cap fires again", not os.path.exists(os.path.join(capdir, St + ".json")))
 expect("L8: logged", "marker cleared" in open(sr.CAP_LOG).read())
+# L9: a session that ran in a scratch path (temp dirs: Claude has not trusted them) restarts in its
+# repository's main checkout (same origin), else in the home directory; never where the trust dialog stops it
+import subprocess as sp
+def git(*a, cwd=None): sp.run(["git", *a], cwd=cwd, check=True, capture_output=True)
+scr = os.path.join(home, "scratch"); sr.SCRATCH_ROOTS = [scr]
+main_co = os.path.join(home, "src", "github.com", "o", "r")
+os.makedirs(main_co); git("init", "-q", main_co); git("remote", "add", "origin", "https://github.com/o/r.git", cwd=main_co)
+os.makedirs(os.path.join(scr, "s1")); git("init", "-q", os.path.join(scr, "s1", "gc"))
+git("remote", "add", "origin", "git@gh-alias:o/r", cwd=os.path.join(scr, "s1", "gc"))
+os.makedirs(os.path.join(scr, "s2")); git("init", "-q", os.path.join(scr, "s2", "lc"))
+git("remote", "add", "origin", main_co, cwd=os.path.join(scr, "s2", "lc"))
+os.makedirs(os.path.join(scr, "s3")); git("init", "-q", os.path.join(scr, "s3", "x"))
+git("remote", "add", "origin", "https://github.com/o/other.git", cwd=os.path.join(scr, "s3", "x"))
+def cd_of(script): return [l for l in open(script).read().splitlines() if l.startswith("cd ")][0]
+def fresh_cd(cwd):
+    return cd_of(sr.fresh_launcher({"session": "f9" * 4 + "-0000-0000-0000-" + "0" * 12, "cwd": cwd, "handoff": "/h.md"}, "n", ""))
+expect("L9: default scratch roots hold /tmp", "/tmp" in getattr(load("session-recover"), "SCRATCH_ROOTS", []))
+expect("L9: scratch clone, remote URL: main checkout", fresh_cd(os.path.join(scr, "s1", "gc")) == f"cd {main_co} || exit 1")
+expect("L9: scratch clone of a local checkout: that checkout", fresh_cd(os.path.join(scr, "s2", "lc")) == f"cd {main_co} || exit 1")
+expect("L9: scratch folder, no repository: home", fresh_cd(os.path.join(scr, "s1")) == f"cd {home} || exit 1")
+expect("L9: no main checkout of that origin: home", fresh_cd(os.path.join(scr, "s3", "x")) == f"cd {home} || exit 1")
+expect("L9: scratch folder gone: home", fresh_cd(os.path.join(scr, "gone")) == f"cd {home} || exit 1")
+expect("L9: a folder outside scratch is kept", fresh_cd(main_co) == f"cd {main_co} || exit 1")
+wt = os.path.join(scr, "wt"); git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x", cwd=main_co)
+git("worktree", "add", "-q", wt, cwd=main_co)
+expect("L9: scratch worktree: its main checkout", fresh_cd(wt) == f"cd {main_co} || exit 1")
+rs = sr.launcher("c9" * 4 + "-0000-0000-0000-" + "0" * 12, os.path.join(scr, "s1", "gc"), False, "/k.txt")
+expect("L9: a resume moves the same way", cd_of(rs) == f"cd {main_co} || exit 1")
+expect("L9: the trust dialog is never answered for it", all(".claude.json" not in open(x).read() and "send-keys" not in open(x).read() for x in (rs,)))
 # the keeper runs it on every tick
 ran = []
 sr.context_restarts = lambda: ran.append(1)
