@@ -31,7 +31,7 @@ run() { # run <session> <transcript> <event> [stop_hook_active]
   printf '{"session_id":"%s","transcript_path":"%s","hook_event_name":"%s","cwd":"%s","stop_hook_active":%s}' \
     "$1" "$2" "$3" "$W" "${4:-false}" | "$HOOK"
 }
-LINE() { echo "context is $1k: write your handoff to ~/.claude/handoffs/$2-$DATE.md now, then end your turn; once you are idle the keeper starts a fresh session from it in this pane"; }
+LINE() { echo "context is $1k: stop your background shells, then save your handoff to ~/.claude/handoffs/$2-$DATE.md as the last step, with anything those shells were waiting for, then end your turn; once you are idle the keeper starts a fresh session from it in this pane, and it never does while a background shell runs"; }
 
 # 1. under the cap: nothing
 transcript "$W/a.jsonl" 10 150000 5000
@@ -81,6 +81,28 @@ expect "PostToolUse gives the line as additionalContext (got: $OUT)" python3 -c 
 import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d=={'hookSpecificOutput':{'hookEventName':'PostToolUse','additionalContext':sys.argv[2]}} else 1)" "$OUT" "$(LINE 240 sk)"
 expect "PostToolUse fires once" [ -z "$(run sk "$W/b.jsonl" PostToolUse)" ]
 expect "a prompt after the PostToolUse line prints nothing" [ -z "$(run sk "$W/b.jsonl" UserPromptSubmit)" ]
+
+# 10b. a marker over a day old with no newer handoff: the keeper has given it up, so a session that is
+#      still working is told again and the marker starts afresh; a newer handoff or a closed marker is left alone
+D="$HOME/.claude/session-recover/context-cap"
+aged() { # aged <session> <marker age h> <handoff age h> [<state>]
+  python3 - "$D/$1.json" "$HOME/.claude/handoffs/$1-2026-12-03.md" "$@" <<'PY'
+import json, os, sys, time
+f, h, sid, ma, ha = sys.argv[1:6]
+m = {"session": sid, "handoff": h, "cwd": "/x", "tokens": 1, "at": time.time() - float(ma) * 3600}
+if len(sys.argv) > 6: m["state"] = sys.argv[6]
+json.dump(m, open(f, "w")); open(h, "w").write("h"); t = time.time() - float(ha) * 3600; os.utime(h, (t, t))
+PY
+}
+aged sl 30 30
+expect "marker 30 h old, nothing since: told again" [ "$(run sl "$W/b.jsonl" UserPromptSubmit)" = "$(LINE 240 sl)" ]
+expect "told again: the marker's time is refreshed" python3 -c "
+import json,sys,time; sys.exit(0 if time.time()-json.load(open('$D/sl.json'))['at']<60 else 1)"
+expect "told again once" [ -z "$(run sl "$W/b.jsonl" UserPromptSubmit)" ]
+aged sm 30 1
+expect "marker 30 h old, handoff an hour old: not told again" [ -z "$(run sm "$W/b.jsonl" UserPromptSubmit)" ]
+aged sn 30 30 closed
+expect "closed marker: not told again" [ -z "$(run sn "$W/b.jsonl" UserPromptSubmit)" ]
 
 # 11. a subagent: its own transcript at <session>/subagents/agent-<id>.jsonl decides, and it is told
 #     to report and stop, once; the keeper's folder gets no marker for it
