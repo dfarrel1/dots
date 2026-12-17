@@ -65,8 +65,8 @@ LENS_CONFIG = os.path.join(HOME, ".claude", "lens", "config.json")
 PERMISSION_MODES = {"acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"}
 # Temporary folders. Claude has not trusted a folder under them, so a session started there stops on
 # the folder-trust dialog; a restart goes to the repository's main checkout, or home, instead.
-SCRATCH_ROOTS = sorted({"/tmp", "/private/tmp", "/var/folders", "/private/var/folders",
-                        os.path.realpath(tempfile.gettempdir())})
+SCRATCH_ROOTS = sorted({os.path.realpath(r) for r in ("/tmp", "/private/tmp", "/var/folders",
+                                                      "/private/var/folders", tempfile.gettempdir())})
 
 
 def config():
@@ -173,7 +173,7 @@ def project_dir(sid, info, reg):
 
 def in_scratch(path):
     p = os.path.realpath(path)
-    return any(p == r or p.startswith(r.rstrip("/") + "/") for r in map(os.path.realpath, SCRATCH_ROOTS))
+    return any(p == r or p.startswith(r.rstrip("/") + "/") for r in SCRATCH_ROOTS)
 
 
 def git_out(cwd, *args):
@@ -215,10 +215,13 @@ def main_checkout(cwd):
     return None
 
 
-def start_dir(cwd):
-    """Where a restarted session starts: its own folder, unless that is under a scratch root."""
+def start_dir(cwd, start=None):
+    """Where a restarted session starts: cwd, unless that is under a scratch root; then the folder the
+    session started in (start) when that is outside scratch, else cwd's main checkout, else home."""
     if not in_scratch(cwd):
         return cwd
+    if start and os.path.isdir(start) and not in_scratch(start):
+        return start
     return main_checkout(cwd) or HOME
 
 
@@ -511,7 +514,11 @@ def fresh_launcher(m, slug, perm):
     sid = m["session"]
     prompt = HANDOFF_PROMPT.format(sid=sid, k=round(int(m.get("tokens") or 0) / 1000), path=m["handoff"])
     path = os.path.join(STATE, f"fresh-{sid}.sh")
-    cwd = start_dir(m.get("cwd") or HOME)
+    # The marker's cwd is where the session was when capped, which can be its scratchpad; the transcript
+    # says where it started.
+    p = session_transcript(sid)
+    start = project_dir(sid, {**summarize(p), "path": p}, registry_cwd()) if p else None
+    cwd = start_dir(m.get("cwd") or HOME, start)
     with open(path, "w") as f:
         f.write("#!/bin/bash -l\n"
                 "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
