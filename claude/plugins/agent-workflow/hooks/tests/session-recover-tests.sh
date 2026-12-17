@@ -369,6 +369,10 @@ expect("L12: a new handoff under another date: restarted from the new file", len
 A3, h3 = aged("a9", 600); live[A3]["status"] = "shell"
 expect("L12: a background shell still running: not restarted", restarts() == [] and state(A3) is None)
 live.pop(A3); os.remove(os.path.join(capdir, A3 + ".json"))
+A4, h4 = aged("aa", 600); live.pop(A4); opened.clear()
+expect("L12: marker 30 h old, new handoff, session gone (restarted by hand): not opened a second time",
+       restarts() == [] and opened == [] and state(A4) is None)
+os.remove(os.path.join(capdir, A4 + ".json"))
 # the window keeps its name: a fake tmux holds one window's name and answers as tmux does
 win = os.path.join(home, "win.txt"); auto = os.path.join(home, "auto.txt")
 with open(os.path.join(bindir, "tmux"), "w") as fh:
