@@ -11,8 +11,10 @@
       One spec per line:  <session-id>|<tab name>|<kick|->
       Opens each session in its own named tab (iTerm2 vertical tabs by default),
       resumed with `claude --resume <id>` from the project directory it was started in
-      (a folder under /tmp or another temporary folder, which Claude has not trusted: that
-      repository's main checkout if there is one with the same origin, otherwise the home directory),
+      (moved to the top of a repository that every account's .claude.json trusts, so it does not stop at
+      the folder-trust prompt: that repository's own top, else its main checkout with the same origin, else
+      home, else a folder every account trusts; a folder under /tmp or another temporary folder is never used.
+      A moved session that is kicked is told where it was),
       in the permission mode its transcript last recorded (none recorded: Claude's default).
       `--skip-permissions` (or "skip_permissions": true in ~/.claude/lens/config.json)
       resumes with --dangerously-skip-permissions instead.
@@ -65,8 +67,9 @@ LENS_CONFIG = os.path.join(HOME, ".claude", "lens", "config.json")
 PERMISSION_MODES = {"acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"}
 # Temporary folders. Claude has not trusted a folder under them, so a session started there stops on
 # the folder-trust dialog; a restart goes to the repository's main checkout, or home, instead.
-SCRATCH_ROOTS = sorted({os.path.realpath(r) for r in ("/tmp", "/private/tmp", "/var/folders",
-                                                      "/private/var/folders", tempfile.gettempdir())})
+SCRATCH_ROOTS = sorted({os.path.realpath(r) for r in (
+    os.environ["SESSION_RECOVER_SCRATCH_ROOTS"].split(":") if os.environ.get("SESSION_RECOVER_SCRATCH_ROOTS")
+    else ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders", tempfile.gettempdir()))})
 
 
 def config():
@@ -192,37 +195,102 @@ def repo_key(url):
     return (parts[-2] + "/" + re.sub(r"\.git$", "", parts[-1])).lower()
 
 
-def main_checkout(cwd):
-    """The main checkout of the repository at cwd, outside scratch: the worktree's own repository, the
-    local checkout it was cloned from, or the one under ~/src with the same origin. None when there is none."""
+def checkouts(cwd):
+    """Other checkouts of the repository at cwd, outside scratch, in order: the repository a worktree
+    belongs to, the local checkout cwd was cloned from, the one under ~/src with the same origin."""
     if not os.path.isdir(cwd):
-        return None
+        return
+    top = git_out(cwd, "rev-parse", "--show-toplevel")
     common = git_out(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    if os.path.basename(common) == ".git" and not in_scratch(common):
-        return os.path.dirname(common)
+    if os.path.basename(common) == ".git" and os.path.dirname(common) != top and not in_scratch(common):
+        yield os.path.dirname(common)
     origin = git_out(cwd, "remote", "get-url", "origin")
     local = origin[len("file://"):] if origin.startswith("file://") else origin
     if os.path.isabs(local) and os.path.isdir(local) and not in_scratch(local):
-        top = git_out(local, "rev-parse", "--show-toplevel")
-        return top or None
+        local_top = git_out(local, "rev-parse", "--show-toplevel")
+        if local_top:
+            yield local_top
     key = repo_key(origin)
     if not key:
-        return None
+        return
     for cand in sorted(glob.glob(os.path.join(HOME, "src", "*", "*", "*"))):
         if "/".join(cand.split(os.sep)[-2:]).lower() == key and not in_scratch(cand) \
                 and repo_key(git_out(cand, "remote", "get-url", "origin")) == key:
-            return cand
-    return None
+            yield cand
 
 
-def start_dir(cwd, start=None):
-    """Where a restarted session starts: cwd, unless that is under a scratch root; then the folder the
-    session started in (start) when that is outside scratch, else cwd's main checkout, else home."""
-    if not in_scratch(cwd):
-        return cwd
-    if start and os.path.isdir(start) and not in_scratch(start):
-        return start
-    return main_checkout(cwd) or HOME
+def account_projects():
+    """The `projects` table of the .claude.json of the account this process runs on ($CLAUDE_CONFIG_DIR,
+    else ~/.claude.json); None when it cannot be read. Read only: trust is never written here."""
+    d = os.environ.get("CLAUDE_CONFIG_DIR")
+    f = os.path.join(d, ".claude.json") if d else os.path.join(HOME, ".claude.json")
+    try:
+        return json.load(open(f)).get("projects") or {}
+    except (OSError, ValueError):
+        return None
+
+
+def trusted_on(projects, folder):
+    """Whether Claude starts in folder without its trust prompt, by one account's records: the nearest
+    record from folder upward decides; inside a git repository only records up to its top count."""
+    top = git_out(folder, "rev-parse", "--show-toplevel") or None
+    d = os.path.abspath(folder)
+    while True:
+        rec = (projects.get(d) or {}).get("hasTrustDialogAccepted")
+        if rec is not None:
+            return rec is True
+        parent = os.path.dirname(d)
+        if d == top or parent == d:
+            return False
+        d = parent
+
+
+def start_dir(cwd, start=None, projects=None):
+    """Where a restarted session starts, trusted on the account it runs on: the top of the repository
+    it was in, another checkout of that repository, the same for the folder it started in (start), home,
+    else the shortest folder the account trusts. Never a folder under a scratch root."""
+    def ok(d):
+        return bool(d) and os.path.isdir(d) and not in_scratch(d) \
+            and (projects is None or trusted_on(projects, d))
+
+    for d in (cwd, start):
+        if not d:
+            continue
+        top = git_out(d, "rev-parse", "--show-toplevel") if os.path.isdir(d) else ""
+        if ok(top or d):
+            return top or d
+        for c in checkouts(d):
+            if ok(c):
+                return c
+    if ok(HOME) or projects is None:
+        return HOME
+    shared = sorted((d for d, v in projects.items() if (v or {}).get("hasTrustDialogAccepted") is True and ok(d)),
+                    key=lambda d: (len(d), d))
+    return shared[0] if shared else HOME
+
+
+def moved_note(old, new):
+    """What a restarted session is told when it starts somewhere other than where it was."""
+    return (f"\n\nThe previous session was working in {old}. This session starts in {new} instead, where "
+            f"Claude does not stop at its folder-trust prompt; go back to {old} to carry on that work, if it "
+            f"still exists.")
+
+
+def cmd_start_dir(a):
+    """Run by a launcher, after it has chosen its account: the folder to start in, and with --note the
+    line that tells the session where it was."""
+    where = start_dir(a.cwd, a.start, account_projects())
+    print(moved_note(a.cwd, where) if a.note and where != a.cwd else ("" if a.note else where))
+
+
+def go_lines(old, start=None):
+    """Launcher lines that pick the start folder when the launcher runs, on the account it then uses,
+    and put the note for the session in $note."""
+    me = [sys.executable or "python3", os.path.realpath(__file__), "start-dir", old] + (["--start", start] if start else [])
+    q = " ".join(map(shlex.quote, me))
+    return (f'where=$({q}) && [ -d "$where" ] || where={shlex.quote(old)}\n'
+            'cd "$where" || exit 1\n'
+            f'note=$({q} --note)\n')
 
 
 def cmd_scan(a):
@@ -266,11 +334,11 @@ def launcher(sid, cwd, kick, prompt_file, perm=""):
     path = os.path.join(STATE, f"resume-{sid}.sh")
     cmd = f"claude --resume {sid}{perm}"
     if kick:
-        cmd += f' "$(cat {shlex.quote(prompt_file)})"'
+        cmd += f' "$(cat {shlex.quote(prompt_file)})$note"'
     with open(path, "w") as f:
         f.write("#!/bin/bash -l\n"
                 "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
-                f"cd {shlex.quote(start_dir(cwd))} || exit 1\n{cmd}\nexec bash -l\n")
+                + go_lines(cwd) + f"{cmd}\nexec bash -l\n")
     os.chmod(path, 0o755)
     return path
 
@@ -518,12 +586,11 @@ def fresh_launcher(m, slug, perm):
     # says where it started.
     p = session_transcript(sid)
     start = project_dir(sid, {**summarize(p), "path": p}, registry_cwd()) if p else None
-    cwd = start_dir(m.get("cwd") or HOME, start)
     with open(path, "w") as f:
         f.write("#!/bin/bash -l\n"
                 "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
-                f"cd {shlex.quote(cwd)} || exit 1\n"
-                f"claude --name {shlex.quote(slug)}{perm} {shlex.quote(prompt)}\n"
+                + go_lines(m.get("cwd") or HOME, start) +
+                f"claude --name {shlex.quote(slug)}{perm} {shlex.quote(prompt)}\"$note\"\n"
                 "exec bash -l\n")
     os.chmod(path, 0o755)
     return path
@@ -932,11 +999,16 @@ def main():
     pb.add_argument("--every", type=float, default=300)
     ow = sub.add_parser("overwatch")
     ow.add_argument("action", nargs="?", default="status", choices=["status", "enable", "disable", "open", "close"])
+    sd = sub.add_parser("start-dir", help="the folder a launcher starts in (run by the launchers)")
+    sd.add_argument("cwd")
+    sd.add_argument("--start")
+    sd.add_argument("--note", action="store_true")
     nm = sub.add_parser("name")
     nm.add_argument("session")
     nm.add_argument("name")
     a = ap.parse_args()
-    {"scan": cmd_scan, "open": cmd_open, "live": cmd_live, "keep-names": cmd_keep_names, "name": cmd_name, "overwatch": cmd_overwatch, "publish": cmd_publish}[a.cmd](a)
+    {"scan": cmd_scan, "open": cmd_open, "live": cmd_live, "keep-names": cmd_keep_names, "name": cmd_name, "overwatch": cmd_overwatch, "publish": cmd_publish,
+     "start-dir": cmd_start_dir}[a.cmd](a)
 
 
 if __name__ == "__main__":
