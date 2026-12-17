@@ -31,7 +31,7 @@ run() { # run <session> <transcript> <event> [stop_hook_active]
   printf '{"session_id":"%s","transcript_path":"%s","hook_event_name":"%s","cwd":"%s","stop_hook_active":%s}' \
     "$1" "$2" "$3" "$W" "${4:-false}" | "$HOOK"
 }
-LINE() { echo "context is $1k: stop your background shells, then save your handoff to ~/.claude/handoffs/$2-$DATE.md as the last step, with anything those shells were waiting for, then end your turn; once you are idle the keeper starts a fresh session from it in this pane, and it never does while a background shell runs"; }
+LINE() { echo "context is $1k: stop your background shells, then save your handoff to ~/.claude/handoffs/$2-$DATE.md as the last step, with anything those shells were waiting for, then end your turn. Keep it under 20 KB: open work, the facts it needs and the next step; name an earlier handoff, do not copy it. Once you are idle the keeper starts a fresh session from it in this pane, and it never does while a background shell runs"; }
 
 # 1. under the cap: nothing
 transcript "$W/a.jsonl" 10 150000 5000
@@ -133,6 +133,30 @@ for ev in UserPromptSubmit PostToolUse Stop; do
 import json,sys; d=json.load(open('$PLUGIN_ROOT/hooks/hooks.json'))
 sys.exit(0 if any('context-cap.sh' in h['command'] for e in d['hooks']['$ev'] for h in e['hooks']) else 1)"
 done
+
+# 13. a handoff of 20 KB or more: the Stop that ends the session asks once for a shorter one, because the next
+#     session reads all of it, and a lane that copies each handoff into the next fills every fresh session with it
+big() { # big <session> <bytes> [<date>]: the session was told, then wrote a handoff of that size
+  run "$1" "$W/b.jsonl" UserPromptSubmit > /dev/null
+  head -c "$2" /dev/zero | tr '\0' x > "$HOME/.claude/handoffs/$1-${3:-$DATE}.md"
+}
+TRIM() { echo "your handoff ~/.claude/handoffs/$1-$DATE.md is $2 KB and the next session reads all of it: cut it to under 20 KB, keeping open work, the facts it needs and the next step. Copy the long version to ~/.claude/handoffs/full/$1-$DATE.md first and name that path in the short one"; }
+big ta 64512
+OUT="$(run ta "$W/b.jsonl" Stop)"
+expect "a 63 KB handoff: Stop asks for a shorter one (got: $OUT)" python3 -c "
+import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d=={'decision':'block','reason':sys.argv[2]} else 1)" "$OUT" "$(TRIM ta 63)"
+expect "asked once, so the session can stop" [ -z "$(run ta "$W/b.jsonl" Stop true)$(run ta "$W/b.jsonl" Stop)" ]
+expect "the marker still names the handoff for the keeper" python3 -c "
+import json,sys; d=json.load(open('$HOME/.claude/session-recover/context-cap/ta.json'))
+sys.exit(0 if d['handoff'].endswith('/ta-$DATE.md') and not d.get('state') else 1)"
+big tb 64512
+expect "asked on the Stop that a Stop hook continued too" [ -n "$(run tb "$W/b.jsonl" Stop true)" ]
+big tc 20000
+expect "a handoff under 20 KB: nothing" [ -z "$(run tc "$W/b.jsonl" Stop)" ]
+big td 64512
+expect "only Stop asks" [ -z "$(run td "$W/b.jsonl" PostToolUse)" ]
+run te "$W/b.jsonl" UserPromptSubmit > /dev/null
+expect "no handoff yet: nothing" [ -z "$(run te "$W/b.jsonl" Stop)" ]
 
 echo "context-cap: $PASSES passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]
