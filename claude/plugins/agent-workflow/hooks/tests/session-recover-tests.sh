@@ -315,6 +315,35 @@ rk = run_script(sr.launcher("c8" * 4 + "-0000-0000-0000-" + "0" * 12, os.path.jo
 expect("L10: a resume that moves names the old folder in its kick",
        "kick" in rk and os.path.join(docs, "ops", "console") in rk.split("\n", 1)[1])
 expect("L10: .claude.json is only read", {f: open(f).read() for f in [acct0]} == before)
+# the account is picked after the launcher has cleared CLAUDE_CONFIG_DIR, and can change later: every account
+# must trust the folder. A second account, like gov, trusts main_co only; a .lock folder is not an account.
+other = os.path.join(home, "src", "github.com", "o", "other"); os.makedirs(other); git("init", "-q", other)
+acct_g = os.path.join(home, ".claude-acct-g", ".claude.json")
+trust(acct0, **{main_co: True, home: True, other: True})
+trust(acct_g, **{main_co: True})
+trust(os.path.join(home, ".claude-acct-g.lock", ".claude.json"), **{main_co: False})
+gone = os.path.join(home, "gone", "deep")
+expect("L11: home trusted on the default account only: the folder both trust", fresh_cd(gone) == f"cd {main_co} || exit 1")
+expect("L11: a repository trusted on the default account only is not used", fresh_cd(other) == f"cd {main_co} || exit 1")
+os.environ["CLAUDE_CONFIG_DIR"] = os.path.dirname(acct_g)
+expect("L11: the same when the launcher inherits the second account", fresh_cd(gone) == f"cd {main_co} || exit 1")
+trust(acct0, **{main_co: True}); trust(acct_g, **{main_co: True, home: True})
+expect("L11: the same when only the second account trusts home", fresh_cd(gone) == f"cd {main_co} || exit 1")
+del os.environ["CLAUDE_CONFIG_DIR"]
+# gh picks its login from the current folder, so a moved session is told to work from the lane's own folder
+sub = os.path.join(docs, "ops", "console")
+fs = run_script(sr.fresh_launcher({"session": "f5" * 4 + "-0000-0000-0000-" + "0" * 12, "cwd": sub, "handoff": "/h.md"}, "n", ""))
+expect("L11: the prompt says to work in the old folder, named in full, gh included",
+       f"Work in {sub}" in fs and f"cd {sub}" in fs and "gh" in fs.split(f"Work in {sub}", 1)[-1])
+# the folder and the note come from one start-dir run
+sr_calls = os.path.join(home, "start-dir-calls.txt")
+real = sr.sys.executable
+wrap = os.path.join(bindir, "py-count")
+with open(wrap, "w") as fh: fh.write(f'#!/bin/sh\necho x >> {sr_calls}\nexec {real} "$@"\n')
+os.chmod(wrap, 0o755); sr.sys.executable = wrap
+fs = run_script(sr.fresh_launcher({"session": "f4" * 4 + "-0000-0000-0000-" + "0" * 12, "cwd": sub, "handoff": "/h.md"}, "n", ""))
+sr.sys.executable = real
+expect("L11: start-dir runs once per launch", len(open(sr_calls).read().split()) == 1 and sub in fs)
 # the keeper runs it on every tick
 ran = []
 sr.context_restarts = lambda: ran.append(1)
