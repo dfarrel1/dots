@@ -219,15 +219,20 @@ def checkouts(cwd):
             yield cand
 
 
-def account_projects():
-    """The `projects` table of the .claude.json of the account this process runs on ($CLAUDE_CONFIG_DIR,
-    else ~/.claude.json); None when it cannot be read. Read only: trust is never written here."""
-    d = os.environ.get("CLAUDE_CONFIG_DIR")
-    f = os.path.join(d, ".claude.json") if d else os.path.join(HOME, ".claude.json")
-    try:
-        return json.load(open(f)).get("projects") or {}
-    except (OSError, ValueError):
-        return None
+def accounts_projects():
+    """The `projects` table of every account's .claude.json: the default account and each ~/.claude-acct-*
+    (a *.lock folder is not an account). A launcher picks its account after this runs and can change it
+    later, so a start folder must be trusted on all of them. A file that cannot be read is left out.
+    Read only: trust is never written here."""
+    out = []
+    for f in [os.path.join(HOME, ".claude.json"), *sorted(glob.glob(os.path.join(HOME, ".claude-acct-*", ".claude.json")))]:
+        if os.path.dirname(f).endswith(".lock"):
+            continue
+        try:
+            out.append(json.load(open(f)).get("projects") or {})
+        except (OSError, ValueError):
+            continue
+    return out
 
 
 def trusted_on(projects, folder):
@@ -245,13 +250,13 @@ def trusted_on(projects, folder):
         d = parent
 
 
-def start_dir(cwd, start=None, projects=None):
-    """Where a restarted session starts, trusted on the account it runs on: the top of the repository
-    it was in, another checkout of that repository, the same for the folder it started in (start), home,
-    else the shortest folder the account trusts. Never a folder under a scratch root."""
+def start_dir(cwd, start=None, accounts=()):
+    """Where a restarted session starts, trusted on every one of accounts (their `projects` tables): the top of
+    the repository it was in, another checkout of that repository, the same for the folder it started in
+    (start), home, else the shortest folder they all trust. Never a folder under a scratch root."""
     def ok(d):
         return bool(d) and os.path.isdir(d) and not in_scratch(d) \
-            and (projects is None or trusted_on(projects, d))
+            and all(trusted_on(p, d) for p in accounts)
 
     for d in (cwd, start):
         if not d:
@@ -262,35 +267,36 @@ def start_dir(cwd, start=None, projects=None):
         for c in checkouts(d):
             if ok(c):
                 return c
-    if ok(HOME) or projects is None:
+    if ok(HOME):
         return HOME
-    shared = sorted((d for d, v in projects.items() if (v or {}).get("hasTrustDialogAccepted") is True and ok(d)),
-                    key=lambda d: (len(d), d))
+    recorded = {d for p in accounts for d, v in p.items() if (v or {}).get("hasTrustDialogAccepted") is True}
+    shared = sorted(filter(ok, recorded), key=lambda d: (len(d), d))
     return shared[0] if shared else HOME
 
 
 def moved_note(old, new):
     """What a restarted session is told when it starts somewhere other than where it was."""
-    return (f"\n\nThe previous session was working in {old}. This session starts in {new} instead, where "
-            f"Claude does not stop at its folder-trust prompt; go back to {old} to carry on that work, if it "
-            f"still exists.")
+    return (f"\n\nThis session starts in {new} because Claude opens there without its folder-trust prompt. The "
+            f"previous session was working in {old}. Work in {old}, not here, if it still exists: run "
+            f"`cd {shlex.quote(old)}` before any other command, because gh picks its login from the current folder.")
 
 
 def cmd_start_dir(a):
-    """Run by a launcher, after it has chosen its account: the folder to start in, and with --note the
-    line that tells the session where it was."""
-    where = start_dir(a.cwd, a.start, account_projects())
-    print(moved_note(a.cwd, where) if a.note and where != a.cwd else ("" if a.note else where))
+    """Run by a launcher: the folder to start in, followed by the note for the session when that is not
+    where it was."""
+    where = start_dir(a.cwd, a.start, accounts_projects())
+    print(where + (moved_note(a.cwd, where) if where != a.cwd else ""))
 
 
 def go_lines(old, start=None):
-    """Launcher lines that pick the start folder when the launcher runs, on the account it then uses,
-    and put the note for the session in $note."""
+    """Launcher lines that pick the start folder when the launcher runs and put the note for the
+    session in $note. start-dir prints the folder on its first line and the note after it."""
     me = [sys.executable or "python3", os.path.realpath(__file__), "start-dir", old] + (["--start", start] if start else [])
-    q = " ".join(map(shlex.quote, me))
-    return (f'where=$({q}) && [ -d "$where" ] || where={shlex.quote(old)}\n'
-            'cd "$where" || exit 1\n'
-            f'note=$({q} --note)\n')
+    return (f"out=$({' '.join(map(shlex.quote, me))})\n"
+            "where=${out%%$'\\n'*}\n"
+            'note=${out#"$where"}\n'
+            f'[ -d "$where" ] || where={shlex.quote(old)}\n'
+            'cd "$where" || exit 1\n')
 
 
 def cmd_scan(a):
@@ -1002,7 +1008,6 @@ def main():
     sd = sub.add_parser("start-dir", help="the folder a launcher starts in (run by the launchers)")
     sd.add_argument("cwd")
     sd.add_argument("--start")
-    sd.add_argument("--note", action="store_true")
     nm = sub.add_parser("name")
     nm.add_argument("session")
     nm.add_argument("name")
