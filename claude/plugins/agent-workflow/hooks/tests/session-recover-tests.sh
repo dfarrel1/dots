@@ -129,7 +129,8 @@ expect("L6: idle with a handoff: one fresh session opened", len(opened) == 1)
 script, name = opened[0] if opened else ("", "")
 expect("L6: same tab name", name == "GOAT coordinator")
 expect("L6: fresh session (not --resume) told to read the handoff", "--resume" not in script and H in script and "claude" in script)
-expect("L6: started in the old session's folder", f"cd {home}" in script)
+expect("L6: starts from the old session's folder (chosen when the launcher runs)",
+       f"start-dir {home}" in script and f"|| where={home}" in script)
 expect("L6: recorded permission mode kept", "--permission-mode plan" in script)
 expect("L6: old tab closed once idle", closed == [4242] and state(C) == "closed")
 sr.context_restarts(); expect("L6: done once", len(opened) == 1 and closed == [4242])
@@ -235,18 +236,34 @@ expect("L8: logged", "marker cleared" in open(sr.CAP_LOG).read())
 import subprocess as sp
 def git(*a, cwd=None): sp.run(["git", *a], cwd=cwd, check=True, capture_output=True)
 scr = os.path.join(home, "scratch"); sr.SCRATCH_ROOTS = [os.path.realpath(scr)]
+# the launchers choose their folder when they run: run them, with a claude that records where it started
+os.environ["SESSION_RECOVER_SCRATCH_ROOTS"] = os.path.realpath(scr)
+ran_at = os.path.join(home, "claude-ran.txt")
+with open(os.path.join(bindir, "claude"), "w") as fh:
+    fh.write(f'#!/bin/sh\npwd > {ran_at}\nprintf "%s\\n" "$@" >> {ran_at}\nexit 0\n')
+os.chmod(os.path.join(bindir, "claude"), 0o755)
+def run_script(script):
+    sp.run(["bash", script], stdin=sp.DEVNULL, capture_output=True, timeout=60)
+    return open(ran_at).read()
 main_co = os.path.join(home, "src", "github.com", "o", "r")
 os.makedirs(main_co); git("init", "-q", main_co); git("remote", "add", "origin", "https://github.com/o/r.git", cwd=main_co)
+def trust(f, **dirs):
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    json.dump({"projects": {d: {"hasTrustDialogAccepted": v} for d, v in dirs.items()}}, open(f, "w"))
+acct0 = os.path.join(home, ".claude.json")
+trust(acct0, **{main_co: True, home: True})
 os.makedirs(os.path.join(scr, "s1")); git("init", "-q", os.path.join(scr, "s1", "gc"))
 git("remote", "add", "origin", "git@gh-alias:o/r", cwd=os.path.join(scr, "s1", "gc"))
 os.makedirs(os.path.join(scr, "s2")); git("init", "-q", os.path.join(scr, "s2", "lc"))
 git("remote", "add", "origin", main_co, cwd=os.path.join(scr, "s2", "lc"))
 os.makedirs(os.path.join(scr, "s3")); git("init", "-q", os.path.join(scr, "s3", "x"))
 git("remote", "add", "origin", "https://github.com/o/other.git", cwd=os.path.join(scr, "s3", "x"))
-def cd_of(script): return [l for l in open(script).read().splitlines() if l.startswith("cd ")][0]
+def cd_of(script): return f"cd {run_script(script).splitlines()[0]} || exit 1"
 def fresh_cd(cwd):
     return cd_of(sr.fresh_launcher({"session": "f9" * 4 + "-0000-0000-0000-" + "0" * 12, "cwd": cwd, "handoff": "/h.md"}, "n", ""))
+roots_env = os.environ.pop("SESSION_RECOVER_SCRATCH_ROOTS", None)
 expect("L9: default scratch roots hold /tmp", "/tmp" in getattr(load("session-recover"), "SCRATCH_ROOTS", []))
+if roots_env: os.environ["SESSION_RECOVER_SCRATCH_ROOTS"] = roots_env
 expect("L9: scratch clone, remote URL: main checkout", fresh_cd(os.path.join(scr, "s1", "gc")) == f"cd {main_co} || exit 1")
 expect("L9: scratch clone of a local checkout: that checkout", fresh_cd(os.path.join(scr, "s2", "lc")) == f"cd {main_co} || exit 1")
 expect("L9: scratch folder, no repository: home", fresh_cd(os.path.join(scr, "s1")) == f"cd {home} || exit 1")
@@ -271,6 +288,62 @@ expect("L9: start folder gone: home", mk(Sx, os.path.join(scr, "s1")) == f"cd {h
 rs = sr.launcher("c9" * 4 + "-0000-0000-0000-" + "0" * 12, os.path.join(scr, "s1", "gc"), False, "/k.txt")
 expect("L9: a resume moves the same way", cd_of(rs) == f"cd {main_co} || exit 1")
 expect("L9: the trust dialog is never answered for it", all(".claude.json" not in open(x).read() and "send-keys" not in open(x).read() for x in (rs,)))
+# L10: a restart starts at the top of a repository trusted on every account (Claude reads trust from each
+# account's .claude.json; inside a git repository only records from the folder up to its top count)
+docs = os.path.join(home, ".cache", "docs", "gc"); os.makedirs(os.path.join(docs, "ops", "console"))
+git("init", "-q", docs); git("remote", "add", "origin", "git@gh-alias:o/r.git", cwd=docs)
+expect("L10: untrusted clone outside scratch, in a subfolder: the trusted checkout of that origin",
+       fresh_cd(os.path.join(docs, "ops", "console")) == f"cd {main_co} || exit 1")
+os.makedirs(os.path.join(main_co, "ops", "x"))
+expect("L10: subfolder of a trusted repository: its top", fresh_cd(os.path.join(main_co, "ops", "x")) == f"cd {main_co} || exit 1")
+expect("L10: old folder gone: a trusted folder", fresh_cd(os.path.join(home, "gone", "deep")) == f"cd {home} || exit 1")
+trust(acct0, **{main_co: True, home: False})  # like account gov: home is not trusted
+expect("L10: an account that does not trust home: a folder it trusts",
+       fresh_cd(os.path.join(home, "gone", "deep")) == f"cd {main_co} || exit 1")
+expect("L10: an untrusted folder under a distrusted home is not used",
+       fresh_cd(os.path.join(home, ".cache", "docs")) == f"cd {main_co} || exit 1")
+trust(acct0, **{main_co: True, home: True})
+before = {f: open(f).read() for f in [acct0]}
+fs = run_script(sr.fresh_launcher({"session": "f7" * 4 + "-0000-0000-0000-" + "0" * 12,
+                                   "cwd": os.path.join(docs, "ops", "console"), "handoff": "/h.md"}, "n", ""))
+expect("L10: the prompt names the old folder", os.path.join(docs, "ops", "console") in fs.split("\n", 1)[1])
+fs = run_script(sr.fresh_launcher({"session": "f6" * 4 + "-0000-0000-0000-" + "0" * 12, "cwd": main_co, "handoff": "/h.md"}, "n", ""))
+expect("L10: not moved: the prompt is the handoff prompt alone", "previous session" not in fs)
+open(os.path.join(home, "k.txt"), "w").write("kick")
+rk = run_script(sr.launcher("c8" * 4 + "-0000-0000-0000-" + "0" * 12, os.path.join(docs, "ops", "console"), True,
+                            os.path.join(home, "k.txt")))
+expect("L10: a resume that moves names the old folder in its kick",
+       "kick" in rk and os.path.join(docs, "ops", "console") in rk.split("\n", 1)[1])
+expect("L10: .claude.json is only read", {f: open(f).read() for f in [acct0]} == before)
+# the account is picked after the launcher has cleared CLAUDE_CONFIG_DIR, and can change later: every account
+# must trust the folder. A second account, like gov, trusts main_co only; a .lock folder is not an account.
+other = os.path.join(home, "src", "github.com", "o", "other"); os.makedirs(other); git("init", "-q", other)
+acct_g = os.path.join(home, ".claude-acct-g", ".claude.json")
+trust(acct0, **{main_co: True, home: True, other: True})
+trust(acct_g, **{main_co: True})
+trust(os.path.join(home, ".claude-acct-g.lock", ".claude.json"), **{main_co: False})
+gone = os.path.join(home, "gone", "deep")
+expect("L11: home trusted on the default account only: the folder both trust", fresh_cd(gone) == f"cd {main_co} || exit 1")
+expect("L11: a repository trusted on the default account only is not used", fresh_cd(other) == f"cd {main_co} || exit 1")
+os.environ["CLAUDE_CONFIG_DIR"] = os.path.dirname(acct_g)
+expect("L11: the same when the launcher inherits the second account", fresh_cd(gone) == f"cd {main_co} || exit 1")
+trust(acct0, **{main_co: True}); trust(acct_g, **{main_co: True, home: True})
+expect("L11: the same when only the second account trusts home", fresh_cd(gone) == f"cd {main_co} || exit 1")
+del os.environ["CLAUDE_CONFIG_DIR"]
+# gh picks its login from the current folder, so a moved session is told to work from the lane's own folder
+sub = os.path.join(docs, "ops", "console")
+fs = run_script(sr.fresh_launcher({"session": "f5" * 4 + "-0000-0000-0000-" + "0" * 12, "cwd": sub, "handoff": "/h.md"}, "n", ""))
+expect("L11: the prompt says to work in the old folder, named in full, gh included",
+       f"Work in {sub}" in fs and f"cd {sub}" in fs and "gh" in fs.split(f"Work in {sub}", 1)[-1])
+# the folder and the note come from one start-dir run
+sr_calls = os.path.join(home, "start-dir-calls.txt")
+real = sr.sys.executable
+wrap = os.path.join(bindir, "py-count")
+with open(wrap, "w") as fh: fh.write(f'#!/bin/sh\necho x >> {sr_calls}\nexec {real} "$@"\n')
+os.chmod(wrap, 0o755); sr.sys.executable = wrap
+fs = run_script(sr.fresh_launcher({"session": "f4" * 4 + "-0000-0000-0000-" + "0" * 12, "cwd": sub, "handoff": "/h.md"}, "n", ""))
+sr.sys.executable = real
+expect("L11: start-dir runs once per launch", len(open(sr_calls).read().split()) == 1 and sub in fs)
 # the keeper runs it on every tick
 ran = []
 sr.context_restarts = lambda: ran.append(1)
