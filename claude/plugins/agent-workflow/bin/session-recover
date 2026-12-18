@@ -773,6 +773,7 @@ def context_restarts():
     if not files:
         return
     live, names, now = live_sessions(), load_names(), time.time()
+    started = set()  # lanes given a successor in this pass: `live` was read before they started
     for f in files:
         try:
             m = json.load(open(f))
@@ -822,15 +823,17 @@ def context_restarts():
                     m["state"], m["opened_at"], m["closed_at"], m["slug"], m["via"] = "closed", now, now, slug, kind
                     json.dump(m, open(f, "w"))
                     cap_log(sid, f"restarted in place ({kind} pane {pane})")
+                    started |= {name, slug}
                     continue
             except Exception as e:
                 cap_log(sid, f"restart in {kind} pane {pane} failed: {e}")
                 continue
-            other = next((o for o, d in live.items() if o != sid and d.get("name") in (name, slug)), None)
+            other = next((f"session {o[:8]}" for o, d in live.items() if o != sid and d.get("name") in (name, slug)),
+                         None) or ("a successor started in this pass" if started & {name, slug} else None)
             if other:  # the lane was restarted some other way: a second successor would duplicate it
                 m["state"], m["closed_at"] = "closed", now
                 json.dump(m, open(f, "w"))
-                cap_log(sid, f"lane {name} already runs in session {other[:8]}; not restarted")
+                cap_log(sid, f"lane {name} already runs in {other}; not restarted")
                 continue
             if no_iterm():  # no pane and no iTerm2: a new tmux window
                 r = subprocess.run(["tmux", "new-window", "-d", "-n", name, "/bin/bash", "-l", script],
@@ -842,6 +845,7 @@ def context_restarts():
                 m["state"], m["opened_at"], m["closed_at"], m["slug"], m["via"] = "closed", now, now, slug, "tmux-window"
                 json.dump(m, open(f, "w"))
                 cap_log(sid, "session gone; started a fresh one in a new tmux window")
+                started |= {name, slug}
                 continue
             if not open_tab(script, name):
                 cap_log(sid, "could not open an iTerm2 tab")
@@ -850,6 +854,7 @@ def context_restarts():
             m["state"], m["opened_at"], m["slug"], m["via"] = "opened", now, slug, "iterm"
             json.dump(m, open(f, "w"))
             cap_log(sid, "opened a fresh session in a new iTerm2 tab")
+            started |= {name, slug}
         if sid in live and not session_idle(sid, live):
             continue
         if sid not in live or close_tab(live[sid].get("pid")):

@@ -262,6 +262,13 @@ ran_cmds.clear(); opened.clear(); sr.context_restarts()
 expect("L7: lane already live elsewhere: nothing started, marker closed",
        not any(c[:2] == ["tmux", "new-window"] for c in ran_cmds) and opened == [] and state(N2) == "closed")
 del live["e6" * 4 + "-0000-0000-0000-" + "0" * 12]
+# two gone sessions of one lane in the same pass: one successor
+N3, N4 = "d6" * 4 + "-0000-0000-0000-" + "0" * 12, "d7" * 4 + "-0000-0000-0000-" + "0" * 12
+for n in (N3, N4):
+    transcript(n); h = marker(n); open(h, "w").write("h\n"); old(h); sr.remember_name(n, "lane-y")
+ran_cmds.clear(); sr.context_restarts()
+expect("L7: two markers of one lane in one pass: one new window",
+       sum(c[:2] == ["tmux", "new-window"] for c in ran_cmds) == 1 and state(N3) == state(N4) == "closed")
 sr.subprocess = real_sub; sr.no_iterm = lambda: False
 # restart_in_place drives the real commands: fake tmux and wezterm on PATH record their arguments
 bindir = os.path.join(home, "fakebin"); os.makedirs(bindir, exist_ok=True)
