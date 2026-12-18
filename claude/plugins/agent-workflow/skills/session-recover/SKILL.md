@@ -131,6 +131,11 @@ next action.
 
 A tmux window or WezTerm tab that nobody named gets the name set with `session-recover name`, else the session's own.
 
+Every launcher (a restart, a resume, Overwatch) starts the session on the Claude account whose config folder
+`~/bin/acct-best-dir.sh` prints, or the command in `SESSION_RECOVER_ACCOUNT_CMD`. Without that command, the default account.
+It moves only to an account whose `projects` folder is `~/.claude/projects` (a link to it): an account with
+its own `projects` sees none of the other transcripts and keeps its own settings, so the default account is used.
+
 The pane is found from the old session's tty (`tmux list-panes`, `wezterm cli list`). Every decision, and
 the reason a restart did not happen, is a line in `~/.claude/session-recover/context-cap/keeper.log`; the
 marker's `waiting` field says whether it waits for the handoff or for the session to go idle.
