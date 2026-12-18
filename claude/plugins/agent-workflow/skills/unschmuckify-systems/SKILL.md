@@ -20,13 +20,17 @@ step on any FAIL.
 
 - FAIL: no-failure-modes, options-without-recommendation, buzzword-architecture
 - WARN: check-theater, retry-without-budget, config-sprawl, big-bang-rewrite, requirements-without-numbers, decision-surfacing, future-proof-goal, microservice-per-noun, missing-diagram
-- Read by hand: speculative-generality, resume-driven-choice, layer-cake, premature-scale
+- Read by hand: ignored-decision (first: the comparison with the project's own rules, in the `unschmuckify`
+  router), speculative-generality, resume-driven-choice, layer-cake, premature-scale
 
 Each rule id has an entry in `references/design.md`: an example, what breaks, the fix and its source. Open it
 only for a hit whose hint is not enough.
 
 ## Read by hand
 
+- The design names the accepted decisions and principles it stands on (ADR numbers, design documents), and where
+  it departs from one it says so and supersedes or amends that decision. It does not restate the project's
+  architecture from scratch or pick a tool the project has already decided against.
 - Each part that can fail has a stated symptom, detection and rollback.
 - The doc states one recommendation and why the others lose; requirements carry numbers.
 - Every component exists because a requirement needs it today (YAGNI); the design grows from a simple working

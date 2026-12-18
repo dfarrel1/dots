@@ -23,7 +23,8 @@ script's path and add the `check-code` check to the branch's required status che
 
 - FAIL: swallowed-error, silent-fallback, test-weakening, unpinned-version, hardcoded-path, placeholder, dead-flag, apology-comment
 - WARN: sleep-in-test, retry-masking, always-ok-check, env-assumption, copied-and-diverged, silenced-test, hollow-test, defensive-impossible, needless-abstraction, over-configuration, log-and-rethrow, vague-error, print-debug, narrating-comment, session-comment, vcs-comment, filler-docstring, decorated-log
-- Read by hand: scope-creep, reinvented-stdlib, session-vocabulary, clever-name; deleted assertions in the diff
+- Read by hand: ignored-convention (first: the comparison with the project's own rules, in the `unschmuckify`
+  router), scope-creep, reinvented-stdlib, session-vocabulary, clever-name; deleted assertions in the diff
 
 Each rule id has an entry in `references/code.md`: a real example, what breaks, the fix and its source. Open it
 only for a hit whose hint is not enough.

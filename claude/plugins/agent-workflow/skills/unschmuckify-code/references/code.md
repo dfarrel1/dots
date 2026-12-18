@@ -200,6 +200,34 @@ if report is None:
 - Checker: a None comparison on a name assigned a literal or a constructor call on the line before; `isinstance` on
   a parameter against its own annotation.
 
+### ignored-convention: code that ignores how the project does it *(manual)*
+
+The project is Rust and Go with POSIX shell for glue, and its rules say a tool that ships is a subcommand of the
+project's CLI. The agent adds an operator report as a shell script with the logic in an inline Python block:
+
+```sh
+raw=$(ssh "$host" psql -At -c "$QUERY")
+python3 - "$MODE" <<PYEOF
+raw = """$raw"""
+for line in raw.splitlines():
+    ...
+PYEOF
+```
+
+**What breaks:** three things at once. The report needs a Python interpreter the project never declared. Nobody
+reviewed the choice, because the pull request was "a small script". And the data is expanded into the program's
+source, so a value in `$raw` that closes the string runs as code on the operator's machine: the departure from
+the project's pattern is the vulnerability.
+
+**The fix:** write it the project's way: a subcommand in the project's CLI, or shell with `jq` or `awk` reading
+the rows as data. If another language really is the right tool, it is a file of its own, the reply and the pull
+request say so in their first lines with the reason, and the project's rules gain the exception.
+
+**How to find it:** the comparison in the `unschmuckify` router ("Conventions"): the directory's languages, its
+siblings' layout, the ADR index and the agent instructions, against the diff. Signs: a new file extension in a
+directory, `python3 -c`, `python3 - <<`, `node -e` or `npx` inside a shell script or a CI step, a new
+`requirements.txt`, `package.json` or lock file, a second script that does what an existing command does.
+
 ### scope-creep: changes outside the task *(manual)*
 - Bad: reformatting a file, renaming variables, or reordering imports alongside a one-line fix
 - Breaks: a reviewer misses the one risky line among two hundred reformatted ones, and a revert of the fix also reverts the unrelated changes.
