@@ -93,6 +93,20 @@ expect("L5: default prefers session-top on the remote PATH", "command -v session
 set_cfg({"remote_cmd": "my-top --json"}); expect("L5: remote_cmd string", st.remote_cmd("h") == "my-top --json")
 set_cfg({"remote_cmd": {"h": "x --json"}}); expect("L5: remote_cmd per host", st.remote_cmd("h") == "x --json" and "command -v" in st.remote_cmd("other"))
 os.environ["SESSION_TOP_REMOTE_CMD"] = "env-cmd"; expect("L5: env override", st.remote_cmd("h") == "env-cmd")
+# one keeper per computer: a second keep-names exits at start; a --once pass and this process do not count
+real_run = sr.subprocess.run
+def fake_ps(out):
+    sr.subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout=out)
+fake_ps(f"{os.getpid()} python3 session-recover keep-names\n 7 python3 session-recover keep-names --once\n")
+expect("keeper: itself and a --once pass are not another keeper", not sr.keeper_running())
+fake_ps(f"{os.getpid()} x\n  77 /usr/bin/python3 /d/bin/session-recover keep-names\n")
+expect("keeper: another keep-names is seen", sr.keeper_running())
+sr.subprocess.run = real_run
+real_kr, ticks = sr.keeper_running, []
+sr.keeper_running, real_tick, sr.keeper_tick = (lambda: True), sr.keeper_tick, (lambda a: ticks.append(a))
+sys.stdout = io.StringIO(); sr.cmd_keep_names(types.SimpleNamespace(once=False, every=5)); sys.stdout = sys.__stdout__
+expect("keeper: a second keeper exits without a pass", ticks == [])
+sr.keeper_running, sr.keeper_tick = real_kr, real_tick
 # L6: context cap. The hook leaves a marker; the keeper starts a fresh session from the handoff in a
 # tab with the same name, and closes the old session's tab only once that session is idle.
 import time as _t
