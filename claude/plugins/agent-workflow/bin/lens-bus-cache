@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Read the lens agent bus once for the whole computer and write what lens needs to a small cache.
+
+Every lens session used to run `abus tail` on the lens bus itself (topics lens-session and lens-map) and parse
+the whole history. This writes, for each topic, the newest message per session to
+~/.claude/lens/bus-cache/<bus>/<topic>.jsonl (the same JSON lines `abus tail --format json` prints), and lens reads
+those files instead.
+
+  lens-bus-cache            refresh the cache when it is older than --max-age seconds (default 25); exit at once otherwise
+  lens-bus-cache --force    refresh now
+  lens-bus-cache --loop N   refresh every N seconds until killed (a service or timer can run the one-shot instead)
+  --bus NAME                that bus; default the one in ~/.claude/lens/config.json ("bus"); with none, nothing is written.
+
+A lock directory keeps two refreshes from running at once; one older than 120 s is taken over. On a computer with
+many sessions, run it from a timer every 30 s; lens itself starts one refresh when the cache is over two minutes old.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+LENS = os.path.join(os.path.expanduser("~"), ".claude", "lens")
+CACHE = os.path.join(LENS, "bus-cache")
+TOPICS = {"lens-session": "lastActive", "lens-map": "updatedAt"}
+
+
+def bus_name():
+    try:
+        with open(os.path.join(LENS, "config.json")) as f:
+            return json.load(f).get("bus") or ""
+    except (OSError, ValueError):
+        return ""
+
+
+def age(path):
+    try:
+        return time.time() - os.stat(path).st_mtime
+    except OSError:
+        return float("inf")
+
+
+def newest_per_session(lines, key):
+    latest = {}
+    for line in lines:
+        try:
+            msg = json.loads(json.loads(line)["msg"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        sid = msg.get("sessionId") if isinstance(msg, dict) else None
+        if not sid:
+            continue
+        prev = latest.get(sid)
+        if prev is None or (msg.get(key) or 0) >= (prev[0].get(key) or 0):
+            latest[sid] = (msg, line)
+    return [line for _, line in latest.values()]
+
+
+def refresh(bus, cache):
+    for topic, key in TOPICS.items():
+        r = subprocess.run(["abus", "tail", "--bus", bus, "--format", "json", "--topic", topic],
+                           capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            print(f"lens-bus-cache: abus tail --topic {topic} exited {r.returncode}: {r.stderr.strip()[:200]}",
+                  file=sys.stderr)
+            continue
+        out = os.path.join(cache, f"{topic}.jsonl")
+        tmp = f"{out}.{os.getpid()}"
+        with open(tmp, "w") as f:
+            for line in newest_per_session(r.stdout.splitlines(), key):
+                f.write(line.rstrip("\n") + "\n")
+        os.replace(tmp, out)
+
+
+def once(bus, max_age, force):
+    if not bus or "/" in bus or bus.startswith("."):
+        return 0
+    cache = os.path.join(CACHE, bus)
+    os.makedirs(cache, exist_ok=True)
+    if not force and age(os.path.join(cache, "lens-map.jsonl")) < max_age:
+        return 0
+    lock = os.path.join(cache, "lock")
+    try:
+        os.mkdir(lock)
+    except FileExistsError:
+        if age(lock) < 120:
+            return 0
+        os.utime(lock)
+    try:
+        refresh(bus, cache)
+    finally:
+        try:
+            os.rmdir(lock)
+        except OSError:
+            pass
+    return 0
+
+
+def main(argv):
+    bus = argv[argv.index("--bus") + 1] if "--bus" in argv else bus_name()
+    if "--loop" in argv:
+        every = int(argv[argv.index("--loop") + 1])
+        while True:
+            once(bus, 0, True)
+            time.sleep(every)
+    max_age = 25
+    if "--max-age" in argv:
+        max_age = int(argv[argv.index("--max-age") + 1])
+    return once(bus, max_age, "--force" in argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

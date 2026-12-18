@@ -627,10 +627,25 @@ async function busArgs($: any): Promise<string[]> {
   }
   return b ? ['--bus', b] : []
 }
+// What the bus holds for a topic, newest message per session, from the cache that `lens-bus-cache`
+// (agent-workflow/bin) writes for the whole computer to ~/.claude/lens/bus-cache/<bus>/<topic>.jsonl. No session runs
+// `abus tail` itself. With no cache, or one over two minutes old (no timer on this computer), this kicks one
+// refresh in the background (it exits at once while another runs or the cache is fresh) and reads what is there.
+let busCacheDir = ''
+async function busCache($: any, topic: string): Promise<string> {
+  if (!busCacheDir) busCacheDir = `${(await sh($, ['printenv', 'HOME'])).stdout.trim()}/.claude/lens/bus-cache`
+  const bus = (await busArgs($))[1]
+  if (!bus || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(bus)) return ''
+  const file = `${busCacheDir}/${bus}/${topic}.jsonl`
+  let text = ''
+  try { text = await $.fs.read(file) } catch {}
+  const r = await sh($, ['sh', '-c', `[ -f "${file}" ] && [ -z "$(find "${file}" -mmin -2)" ] || [ ! -f "${file}" ] && echo stale`])
+  if (r.stdout.trim() === 'stale') void sh($, ['sh', '-c', 'command -v lens-bus-cache >/dev/null 2>&1 && { nohup lens-bus-cache --bus "$0" >/dev/null 2>&1 & }; true', bus])
+  return text
+}
 async function busSessions($: any): Promise<(SessionMap & { host: string })[]> {
-  const r = await sh($, ['abus', 'tail', ...(await busArgs($)), '--format', 'json', '--topic', 'lens-session'])
   const latest = new Map<string, SessionMap & { host: string }>()
-  for (const line of r.stdout.split('\n')) {
+  for (const line of (await busCache($, 'lens-session')).split('\n')) {
     try {
       const env = JSON.parse(line)
       const d = JSON.parse(env.msg)
@@ -651,9 +666,8 @@ async function busPost($: any, topic: string, payload: unknown) {
   void sh($, ['abus', 'post', ...(await busArgs($)), '--topic', topic, '--level', 'info', JSON.stringify(payload)])
 }
 async function busMaps($: any): Promise<(SessionMap & { host: string })[]> {
-  const r = await sh($, ['abus', 'tail', ...(await busArgs($)), '--format', 'json', '--topic', 'lens-map'])
   const latest = new Map<string, SessionMap & { host: string }>()
-  for (const line of r.stdout.split('\n')) {
+  for (const line of (await busCache($, 'lens-map')).split('\n')) {
     try {
       const env = JSON.parse(line)
       const m = JSON.parse(env.msg)
@@ -701,7 +715,7 @@ async function fillMissingMaps($: any) {
   const have = new Map((await loadMaps($)).map(m => [m.sessionId, m.updatedAt]))
   const todo = live.filter(d => d.sessionId !== me.sessionId && Date.now() - (have.get(d.sessionId) ?? 0) > ACTIVE_MS).slice(0, 20)
   await Promise.all(todo.map(async d => {
-    const t = await sh($, ['sh', '-c', `f=$(ls "${root}"/projects/*/${d.sessionId}.jsonl 2>/dev/null | head -1); [ -n "$f" ] && tail -c 400000 "$f"; [ -n "$f" ] && stat -f %m "$f"`])
+    const t = await sh($, ['sh', '-c', `f=$(ls "${root}"/projects/*/${d.sessionId}.jsonl 2>/dev/null | head -1); [ -n "$f" ] && tail -c 400000 "$f"; [ -n "$f" ] && { stat -c %Y "$f" 2>/dev/null || stat -f %m "$f"; }`])
     const lines = t.stdout.split('\n')
     const mtime = Number(lines[lines.length - 1] || lines[lines.length - 2] || 0) * 1000
     const prompts: string[] = []
@@ -792,14 +806,19 @@ async function overviewDue($: any): Promise<boolean> {
   if (!asksDir) await initQueue($)
   const dir = asksDir.replace(/\/asks$/, '')
   const age = async (f: string) => {
-    const r = await sh($, ['sh', '-c', `[ -f "${f}" ] && echo $(( $(date +%s) - $(stat -f %m "${f}" 2>/dev/null || stat -c %Y "${f}") ))`])
+    // GNU stat first: on Linux `stat -f` prints the file system to standard output, the sum fails, and an
+    // age of Infinity would let every session on the computer through both gates every minute
+    const r = await sh($, ['sh', '-c', `[ -f "${f}" ] && echo $(( $(date +%s) - $(stat -c %Y "${f}" 2>/dev/null || stat -f %m "${f}") ))`])
     const n = parseInt(r.stdout.trim(), 10)
     return isNaN(n) ? Infinity : n
   }
   if ((await age(`${dir}/overview.json`)) < 15 * 60) return false
   if ((await age(`${dir}/overview.lock`)) < 3 * 60) return false
-  await $.fs.write(`${dir}/overview.lock`, String(Date.now()))
-  return true
+  // take the lock atomically: a lock 3 minutes old is moved aside, then a new one is created with noclobber
+  // (O_EXCL), so of the sessions whose minute timers fire together only one goes on to tail the bus
+  const l = `${dir}/overview.lock`
+  const r = await sh($, ['sh', '-c', `m=$(stat -c %Y "${l}" 2>/dev/null || stat -f %m "${l}" 2>/dev/null); if [ -n "$m" ] && [ $(( $(date +%s) - m )) -ge 180 ]; then mv -f "${l}" "${l}.$$" 2>/dev/null && rm -f "${l}.$$"; fi; set -C; date +%s > "${l}"`])
+  return r.exitCode === 0
 }
 
 const ACTIVE_MS = 30 * 60_000
