@@ -370,6 +370,11 @@ acct_g = os.path.join(home, ".claude-acct-g", ".claude.json")
 trust(acct0, **{main_co: True, home: True, other: True})
 trust(acct_g, **{main_co: True})
 trust(os.path.join(home, ".claude-acct-g.lock", ".claude.json"), **{main_co: False})
+os.symlink(os.path.join(home, ".claude", "projects"), os.path.join(home, ".claude-acct-g", "projects"))
+# an account with its own projects folder (gov) is never started on, so its trust table does not count
+acct_own = os.path.join(home, ".claude-acct-own2", ".claude.json")
+trust(acct_own, **{})
+os.makedirs(os.path.join(home, ".claude-acct-own2", "projects"), exist_ok=True)
 gone = os.path.join(home, "gone", "deep")
 expect("L11: home trusted on the default account only: the folder both trust", fresh_cd(gone) == f"cd {main_co} || exit 1")
 expect("L11: a repository trusted on the default account only is not used", fresh_cd(other) == f"cd {main_co} || exit 1")
@@ -378,6 +383,9 @@ expect("L11: the same when the launcher inherits the second account", fresh_cd(g
 trust(acct0, **{main_co: True}); trust(acct_g, **{main_co: True, home: True})
 expect("L11: the same when only the second account trusts home", fresh_cd(gone) == f"cd {main_co} || exit 1")
 del os.environ["CLAUDE_CONFIG_DIR"]
+trust(acct0, **{main_co: True, home: True, other: True}); trust(acct_g, **{main_co: True, home: True, other: True})
+expect("L11: an account with its own projects folder does not hold the start back", fresh_cd(other) == f"cd {other} || exit 1")
+trust(acct0, **{main_co: True, home: True, other: True}); trust(acct_g, **{main_co: True})
 # gh picks its login from the current folder, so a moved session is told to work from the lane's own folder
 sub = os.path.join(docs, "ops", "console")
 fs = run_script(sr.fresh_launcher({"session": "f5" * 4 + "-0000-0000-0000-" + "0" * 12, "cwd": sub, "handoff": "/h.md"}, "n", ""))
