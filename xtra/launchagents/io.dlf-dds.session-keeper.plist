@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Rendered and loaded by xtra/launchagents/session-keeper-install.sh. Runs the session-recover keeper
+     (tab names, context-cap restarts, publish) from login, whatever terminal is in use. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>            <string>io.dlf-dds.session-keeper</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>__SESSION_RECOVER__</string>
+    <string>keep-names</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>           <string>__PATH__</string>
+  </dict>
+  <key>RunAtLoad</key>        <true/>
+  <!-- Restarted when it dies; not when it exits 0, which it does when another keeper already runs. -->
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key> <false/>
+  </dict>
+  <key>ThrottleInterval</key> <integer>30</integer>
+  <key>ProcessType</key>      <string>Background</string>
+  <key>StandardOutPath</key>  <string>__HOME__/Library/Logs/session-keeper.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/session-keeper.log</string>
+</dict>
+</plist>
