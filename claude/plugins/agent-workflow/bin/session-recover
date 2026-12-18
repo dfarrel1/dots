@@ -560,7 +560,7 @@ CAP_DIR = os.path.join(STATE, "context-cap")
 IDLE_SECS = 60           # a transcript written in the last minute is not idle
 HANDOFF_SETTLE_SECS = 30  # a handoff written in the last 30 seconds may still be growing
 HANDOFF_STALE_SECS = 600  # a session that worked over 10 minutes past its handoff is told again
-CAP_MAX_AGE = 86400      # markers older than a day are left alone
+CAP_MAX_AGE = 86400      # a marker is left alone a day after its session was told or, still running, wrote a handoff
 HANDOFF_PROMPT = ("Your predecessor, session {sid}, reached {k}k tokens of context and wrote a handoff for you. "
                   "Read {path} first, then continue the work it describes.")
 
@@ -667,6 +667,32 @@ def pane_of(pid):
     return None, None
 
 
+def pane_name(kind, pane):
+    """The name its window (tmux) or tab (WezTerm) was given, or None when nobody named it: a name tmux
+    picks itself (automatic-rename) is the running command, not a lane's name."""
+    try:
+        if kind == "tmux":
+            r = subprocess.run(["tmux", "display-message", "-p", "-t", pane, "#{automatic-rename} #{window_name}"],
+                               capture_output=True, text=True, timeout=10)
+            auto, _, name = r.stdout.rstrip("\n").partition(" ")
+            return name if auto == "0" and name else None
+        if kind == "wezterm":
+            r = subprocess.run(["wezterm", "cli", "list", "--format", "json"], capture_output=True, text=True, timeout=10)
+            for p in json.loads(r.stdout or "[]"):
+                if str(p.get("pane_id")) == pane:
+                    return p.get("tab_title") or None
+    except Exception:
+        pass
+    return None
+
+
+def newest_handoff(sid, handoff):
+    """The session's latest handoff file. The file name holds the date it was written, so a session told
+    again on a later day writes beside the file its marker names."""
+    found = [p for p in glob.glob(os.path.join(os.path.dirname(handoff), sid + "-*.md")) if os.path.isfile(p)]
+    return max(found, key=os.path.getmtime) if found else handoff
+
+
 def no_iterm():
     """True where iTerm2 cannot exist (Linux): a session with no pane gets a new tmux window."""
     return sys.platform.startswith("linux")
@@ -706,7 +732,14 @@ def context_restarts():
         except Exception:
             continue
         sid, handoff, st = m.get("session") or "", m.get("handoff") or "", m.get("state")
-        if not sid or st == "closed" or now - float(m.get("at") or 0) > CAP_MAX_AGE:
+        if not sid or st == "closed":
+            continue
+        if st is None and handoff:
+            handoff = m["handoff"] = newest_handoff(sid, handoff)
+        touched = float(m.get("at") or 0)
+        if sid in live and os.path.isfile(handoff):  # gone with an old marker: it may have been restarted by hand
+            touched = max(touched, os.path.getmtime(handoff))
+        if now - touched > CAP_MAX_AGE:
             continue
         if st is None:
             if not os.path.isfile(handoff) or now - os.path.getmtime(handoff) < HANDOFF_SETTLE_SECS:
@@ -721,7 +754,10 @@ def context_restarts():
                     json.dump(m, open(f, "w"))
                     cap_log(sid, "handoff written; waiting for the session to go idle")
                 continue
-            name = names.get(sid) or (live.get(sid) or {}).get("name") or sid[:8]
+            # The window's own name first: senders find a lane by it, and the name Claude gives a session
+            # is often the start of its prompt.
+            kind, pane = pane_of((live.get(sid) or {}).get("pid"))
+            name = (kind and pane_name(kind, pane)) or names.get(sid) or (live.get(sid) or {}).get("name") or sid[:8]
             slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-")[:40] or sid[:8]
             p = session_transcript(sid)
             perm = permission_flag(summarize(p).get("permission_mode") if p else None,
@@ -733,7 +769,6 @@ def context_restarts():
                 cap_log(sid, "handoff older than the session's later work; marker cleared so the cap tells it again")
                 continue
             script = fresh_launcher(m, slug, perm)
-            kind, pane = pane_of((live.get(sid) or {}).get("pid"))
             try:
                 if kind and restart_in_place(kind, pane, script, name):
                     remember_name(slug, name)

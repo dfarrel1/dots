@@ -158,10 +158,11 @@ sr.context_restarts()
 expect("L6: dead old session: fresh one opened, nothing closed", any(HF in o[0] for o in opened) and closed == [] and state(F) == "closed")
 # a marker over a day old is left alone
 G = "a1" * 4 + "-0000-0000-0000-" + "0" * 12
-transcript(G); HG = marker(G, age=2 * 86400); open(HG, "w").write("h\n"); old(HG)
+transcript(G); HG = marker(G, age=2 * 86400); open(HG, "w").write("h\n"); old(HG, 2 * 86400)
 opened.clear(); sr.context_restarts(); expect("L6: stale marker ignored", not any(HG in o[0] for o in opened))
 # L7: a session in a tmux or WezTerm pane is replaced in place, in one pass, once idle
 inplace = []
+sr.pane_name = lambda kind, pane: None  # L12 covers the window name
 fail_pane = [None]
 def fake_inplace(kind, pane, script, name):
     if fail_pane[0]: raise RuntimeError(fail_pane[0])
@@ -344,6 +345,57 @@ os.chmod(wrap, 0o755); sr.sys.executable = wrap
 fs = run_script(sr.fresh_launcher({"session": "f4" * 4 + "-0000-0000-0000-" + "0" * 12, "cwd": sub, "handoff": "/h.md"}, "n", ""))
 sr.sys.executable = real
 expect("L11: start-dir runs once per launch", len(open(sr_calls).read().split()) == 1 and sub in fs)
+# L12: a lane with an old marker that writes a new handoff is restarted from it; a marker nobody touched is not
+sr.no_iterm = lambda: False
+sr.pane_of = lambda pid: ("tmux", "%9") if pid == 9090 else (None, None)
+H30 = 30 * 3600
+def aged(ch, handoff_secs, at=H30):
+    sid = ch * 4 + "-0000-0000-0000-" + "0" * 12
+    transcript(sid); old(os.path.join(home, ".claude", "projects", "-p", sid + ".jsonl"), min(handoff_secs, H30))
+    h = marker(sid, age=at); open(h, "w").write("h\n"); old(h, handoff_secs)
+    live[sid] = {"sessionId": sid, "pid": 9090, "status": "idle", "name": "Your predecessor, session x"}
+    return sid, h
+def restarts():
+    inplace.clear(); sr.restart_in_place = fake_inplace; sr.context_restarts(); return list(inplace)
+A1, h1 = aged("a7", 600)
+got = restarts()
+expect("L12: marker 30 h old, handoff written again: restarted", len(got) == 1 and h1 in got[0][2] and state(A1) == "closed")
+A2, h2 = aged("a8", H30)
+expect("L12: marker 30 h old, nothing new: skipped", restarts() == [] and state(A2) is None)
+h2b = h2.replace("2026-12-03", "2026-12-05"); open(h2b, "w").write("new\n"); old(h2b)
+old(os.path.join(home, ".claude", "projects", "-p", A2 + ".jsonl"), 600)
+got = restarts()
+expect("L12: a new handoff under another date: restarted from the new file", len(got) == 1 and h2b in got[0][2] and h2 not in got[0][2])
+A3, h3 = aged("a9", 600); live[A3]["status"] = "shell"
+expect("L12: a background shell still running: not restarted", restarts() == [] and state(A3) is None)
+live.pop(A3); os.remove(os.path.join(capdir, A3 + ".json"))
+A4, h4 = aged("aa", 600); live.pop(A4); opened.clear()
+expect("L12: marker 30 h old, new handoff, session gone (restarted by hand): not opened a second time",
+       restarts() == [] and opened == [] and state(A4) is None)
+os.remove(os.path.join(capdir, A4 + ".json"))
+# the window keeps its name: a fake tmux holds one window's name and answers as tmux does
+win = os.path.join(home, "win.txt"); auto = os.path.join(home, "auto.txt")
+with open(os.path.join(bindir, "tmux"), "w") as fh:
+    fh.write(f'''#!/bin/sh
+case "$1" in
+  display-message) echo "$(cat {auto}) $(cat {win})";;
+  rename-window) printf %s "$4" > {win};;
+esac
+exit 0
+''')
+def in_window(ch, name, automatic="0"):
+    open(win, "w").write(name); open(auto, "w").write(automatic)
+    fresh = load("session-recover"); sr.pane_name = getattr(fresh, "pane_name", None); sr.restart_in_place = fresh.restart_in_place
+    sid, h = aged(ch, 600, at=900); sr.context_restarts()
+    script = open(os.path.join(sr.STATE, f"fresh-{sid}.sh")).read()
+    return open(win).read(), script
+w, script = in_window("b7", "capacity")
+expect(f"L12: a named window keeps its name (got {w!r})", w == "capacity")
+expect("L12: the fresh session is started with that name", "claude --name capacity " in script)
+w, _ = in_window("b8", "DOCS-CTA lane in goatbuilder")
+expect(f"L12: a window name with spaces is kept as it is (got {w!r})", w == "DOCS-CTA lane in goatbuilder")
+w, _ = in_window("b9", "claude", automatic="1")
+expect(f"L12: a name tmux chose itself is not a lane name: the session's name (got {w!r})", w == "Your predecessor, session x")
 # the keeper runs it on every tick
 ran = []
 sr.context_restarts = lambda: ran.append(1)

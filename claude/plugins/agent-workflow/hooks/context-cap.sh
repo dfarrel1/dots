@@ -19,9 +19,11 @@
 # on it before stopping; a Stop already continued by a Stop hook is left alone. On PostToolUse the
 # line is additionalContext, read with the tool result.
 # The marker ~/.claude/session-recover/context-cap/<session>.json records that it fired and is
-# what the keeper reads. Never fails a prompt or a tool call: any error exits 0 silently.
+# what the keeper reads. The keeper gives a marker up a day after the session was told or last wrote a
+# handoff; a session still working past the cap then is told again, with a fresh marker.
+# Never fails a prompt or a tool call: any error exits 0 silently.
 exec python3 -c '
-import json, os, re, sys, time
+import glob, json, os, re, sys, time
 def cap():
     v = os.environ.get("AGENT_CONTEXT_CAP")
     if v is None:
@@ -56,6 +58,12 @@ def context(path, side=False):
             continue
         return sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
     return 0
+def given_up(marker, sid):
+    m = json.load(open(marker))
+    if m.get("state"):
+        return False
+    files = glob.glob(os.path.expanduser(f"~/.claude/handoffs/{sid}-*.md"))
+    return time.time() - max([float(m.get("at") or 0), *map(os.path.getmtime, files)]) > 86400
 try:
     hin = json.load(sys.stdin)
     limit = cap()
@@ -83,7 +91,7 @@ try:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": line}}))
         sys.exit(0)
     marker = os.path.join(mdir, sid + ".json")
-    if os.path.exists(marker):
+    if os.path.exists(marker) and not given_up(marker, sid):
         sys.exit(0)
     n = context(path)
     if n < limit:
@@ -94,8 +102,10 @@ try:
     os.makedirs(os.path.dirname(handoff), exist_ok=True)
     json.dump({"session": sid, "handoff": handoff, "cwd": hin.get("cwd") or "", "tokens": n,
                "transcript": path, "at": time.time()}, open(marker, "w"))
-    line = (f"context is {round(n / 1000)}k: write your handoff to ~/.claude/handoffs/{sid}-{date}.md now, then end your turn; "
-            "once you are idle the keeper starts a fresh session from it in this pane")
+    line = (f"context is {round(n / 1000)}k: stop your background shells, then save your handoff to "
+            f"~/.claude/handoffs/{sid}-{date}.md as the last step, with anything those shells were waiting for, then end "
+            "your turn; once you are idle the keeper starts a fresh session from it in this pane, and it never does "
+            "while a background shell runs")
     if event == "Stop":
         print(json.dumps({"decision": "block", "reason": line}))
     elif event == "PostToolUse":
