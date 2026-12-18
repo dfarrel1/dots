@@ -101,6 +101,14 @@ fake_ps(f"{os.getpid()} python3 session-recover keep-names\n 7 python3 session-r
 expect("keeper: itself and a --once pass are not another keeper", not sr.keeper_running())
 fake_ps(f"{os.getpid()} x\n  77 /usr/bin/python3 /d/bin/session-recover keep-names\n")
 expect("keeper: another keep-names is seen", sr.keeper_running())
+for cmd, want in [("/usr/bin/python3 /h/dots/bin/session-recover keep-names --no-overwatch --every 60", True),
+                  ("/h/dots/bin/session-recover keep-names", True),
+                  ("/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python /h/dots/bin/session-recover keep-names", True),
+                  ("python3 session-recover keep-names --once", False),
+                  ("/bin/bash -c sleep 75; ps | grep \"session-recover keep-names\"", False),
+                  ("grep session-recover keep-names", False),
+                  ("python3 /h/dots/bin/session-recover publish --loop", False)]:
+    expect(f"keeper: {cmd!r} is a keeper: {want}", sr.is_keeper(cmd) == want)
 sr.subprocess.run = real_run
 real_kr, ticks = sr.keeper_running, []
 sr.keeper_running, real_tick, sr.keeper_tick = (lambda: True), sr.keeper_tick, (lambda a: ticks.append(a))
