@@ -826,6 +826,12 @@ def context_restarts():
             except Exception as e:
                 cap_log(sid, f"restart in {kind} pane {pane} failed: {e}")
                 continue
+            other = next((o for o, d in live.items() if o != sid and d.get("name") in (name, slug)), None)
+            if other:  # the lane was restarted some other way: a second successor would duplicate it
+                m["state"], m["closed_at"] = "closed", now
+                json.dump(m, open(f, "w"))
+                cap_log(sid, f"lane {name} already runs in session {other[:8]}; not restarted")
+                continue
             if no_iterm():  # no pane and no iTerm2: a new tmux window
                 r = subprocess.run(["tmux", "new-window", "-d", "-n", name, "/bin/bash", "-l", script],
                                    capture_output=True, text=True)
