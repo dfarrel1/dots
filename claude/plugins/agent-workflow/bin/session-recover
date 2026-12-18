@@ -518,12 +518,23 @@ def keep_names_once(verbose=False):
     return fixed
 
 
+def is_keeper(command):
+    """Whether a ps command line is a keeper: session-recover run directly or by python, its first argument
+    keep-names, without --once. A shell whose command text mentions `session-recover keep-names` is not one."""
+    args = command.split()
+    for i, a in enumerate(args[:2]):
+        if os.path.basename(a) == "session-recover":
+            return (i == 0 or os.path.basename(args[0]).startswith("python")) and args[i + 1:i + 2] == ["keep-names"] \
+                and "--once" not in args
+    return False
+
+
 def keeper_running():
-    """Whether another `session-recover keep-names` process runs (a --once pass does not count)."""
+    """Whether another keeper process runs on this computer."""
     ps = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
     for line in ps.splitlines():
         pid, _, command = line.strip().partition(" ")
-        if "session-recover keep-names" in command and "--once" not in command and pid != str(os.getpid()):
+        if pid != str(os.getpid()) and is_keeper(command.strip()):
             return True
     return False
 
