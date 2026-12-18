@@ -254,6 +254,14 @@ N = "d4" * 4 + "-0000-0000-0000-" + "0" * 12
 transcript(N); HN = marker(N); open(HN, "w").write("h\n"); old(HN)
 opened.clear(); sr.context_restarts()
 expect("L7: gone, no iTerm2: a new tmux window", any(c[:3] == ["tmux", "new-window", "-d"] for c in ran_cmds) and opened == [] and state(N) == "closed")
+# the lane already runs in another live session (restarted some other way): no second successor
+N2 = "d5" * 4 + "-0000-0000-0000-" + "0" * 12
+transcript(N2); HN2 = marker(N2); open(HN2, "w").write("h\n"); old(HN2); sr.remember_name(N2, "lane-x")
+live["e6" * 4 + "-0000-0000-0000-" + "0" * 12] = {"sessionId": "e6", "pid": 6, "status": "busy", "name": "lane-x"}
+ran_cmds.clear(); opened.clear(); sr.context_restarts()
+expect("L7: lane already live elsewhere: nothing started, marker closed",
+       not any(c[:2] == ["tmux", "new-window"] for c in ran_cmds) and opened == [] and state(N2) == "closed")
+del live["e6" * 4 + "-0000-0000-0000-" + "0" * 12]
 sr.subprocess = real_sub; sr.no_iterm = lambda: False
 # restart_in_place drives the real commands: fake tmux and wezterm on PATH record their arguments
 bindir = os.path.join(home, "fakebin"); os.makedirs(bindir, exist_ok=True)
