@@ -10,7 +10,9 @@
   session-recover open [--terminal iterm|wezterm] [--prompt-file F] [--kick] [--skip-permissions] < specs
       One spec per line:  <session-id>|<tab name>|<kick|->
       Opens each session in its own named tab (iTerm2 vertical tabs by default),
-      resumed with `claude --resume <id>` from the project directory it was started in,
+      resumed with `claude --resume <id>` from the project directory it was started in
+      (a folder under /tmp or another temporary folder, which Claude has not trusted: that
+      repository's main checkout if there is one with the same origin, otherwise the home directory),
       in the permission mode its transcript last recorded (none recorded: Claude's default).
       `--skip-permissions` (or "skip_permissions": true in ~/.claude/lens/config.json)
       resumes with --dangerously-skip-permissions instead.
@@ -36,7 +38,8 @@
 
   Context cap: hooks/context-cap.sh tells a session past 200k tokens of context (AGENT_CONTEXT_CAP, or
       "context_cap" in the config; off disables) to write ~/.claude/handoffs/<session>-<date>.md. Once the
-      session is idle the keeper starts a fresh session from that handoff where the old one ran: in the
+      session is idle the keeper starts a fresh session from that handoff where the old one ran (moved
+      out of a temporary folder as `open` does): in the
       same tmux pane, in the same WezTerm window (the old pane closed), or else in a new iTerm2 tab. Each
       decision is logged to ~/.claude/session-recover/context-cap/keeper.log.
 
@@ -51,7 +54,7 @@ Every tab starts with CLAUDE*/VSCODE*/TERM_PROGRAM* variables cleared: a claude
 started from inside another claude inherits CLAUDE_CODE_CHILD_SESSION and turns
 transcript saving off, which loses the session again on the next crash.
 """
-import argparse, glob, json, os, re, shlex, subprocess, sys, time
+import argparse, glob, json, os, re, shlex, subprocess, sys, tempfile, time
 
 HOME = os.path.expanduser("~")
 PROJECTS = os.path.join(HOME, ".claude", "projects")
@@ -60,6 +63,10 @@ STATE = os.path.join(HOME, ".claude", "session-recover")
 LENS_CONFIG = os.path.join(HOME, ".claude", "lens", "config.json")
 # Values `claude --permission-mode` accepts. "default" is recorded for Claude's normal mode and needs no flag.
 PERMISSION_MODES = {"acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"}
+# Temporary folders. Claude has not trusted a folder under them, so a session started there stops on
+# the folder-trust dialog; a restart goes to the repository's main checkout, or home, instead.
+SCRATCH_ROOTS = sorted({os.path.realpath(r) for r in ("/tmp", "/private/tmp", "/var/folders",
+                                                      "/private/var/folders", tempfile.gettempdir())})
 
 
 def config():
@@ -164,6 +171,60 @@ def project_dir(sid, info, reg):
     return reg.get(sid) or info.get("first_cwd") or HOME
 
 
+def in_scratch(path):
+    p = os.path.realpath(path)
+    return any(p == r or p.startswith(r.rstrip("/") + "/") for r in SCRATCH_ROOTS)
+
+
+def git_out(cwd, *args):
+    try:
+        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def repo_key(url):
+    """owner/repo of a remote URL, lower case: one repository whatever host alias or scheme names it."""
+    parts = re.split(r"[/:]", url.strip().rstrip("/"))
+    if len(parts) < 2:
+        return ""
+    return (parts[-2] + "/" + re.sub(r"\.git$", "", parts[-1])).lower()
+
+
+def main_checkout(cwd):
+    """The main checkout of the repository at cwd, outside scratch: the worktree's own repository, the
+    local checkout it was cloned from, or the one under ~/src with the same origin. None when there is none."""
+    if not os.path.isdir(cwd):
+        return None
+    common = git_out(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if os.path.basename(common) == ".git" and not in_scratch(common):
+        return os.path.dirname(common)
+    origin = git_out(cwd, "remote", "get-url", "origin")
+    local = origin[len("file://"):] if origin.startswith("file://") else origin
+    if os.path.isabs(local) and os.path.isdir(local) and not in_scratch(local):
+        top = git_out(local, "rev-parse", "--show-toplevel")
+        return top or None
+    key = repo_key(origin)
+    if not key:
+        return None
+    for cand in sorted(glob.glob(os.path.join(HOME, "src", "*", "*", "*"))):
+        if "/".join(cand.split(os.sep)[-2:]).lower() == key and not in_scratch(cand) \
+                and repo_key(git_out(cand, "remote", "get-url", "origin")) == key:
+            return cand
+    return None
+
+
+def start_dir(cwd, start=None):
+    """Where a restarted session starts: cwd, unless that is under a scratch root; then the folder the
+    session started in (start) when that is outside scratch, else cwd's main checkout, else home."""
+    if not in_scratch(cwd):
+        return cwd
+    if start and os.path.isdir(start) and not in_scratch(start):
+        return start
+    return main_checkout(cwd) or HOME
+
+
 def cmd_scan(a):
     live, reg, me = live_sessions(), registry_cwd(), os.environ.get("CLAUDE_CODE_SESSION_ID")
     cutoff = time.time() - a.hours * 3600
@@ -209,7 +270,7 @@ def launcher(sid, cwd, kick, prompt_file, perm=""):
     with open(path, "w") as f:
         f.write("#!/bin/bash -l\n"
                 "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
-                f"cd {shlex.quote(cwd)} || exit 1\n{cmd}\nexec bash -l\n")
+                f"cd {shlex.quote(start_dir(cwd))} || exit 1\n{cmd}\nexec bash -l\n")
     os.chmod(path, 0o755)
     return path
 
@@ -447,12 +508,17 @@ def session_idle(sid, live):
 
 
 def fresh_launcher(m, slug, perm):
-    """A script that starts a new session (not a resume) in the old one's folder, told to read the handoff."""
+    """A script that starts a new session (not a resume) in the old one's folder (see start_dir), told to
+    read the handoff."""
     os.makedirs(STATE, exist_ok=True)
     sid = m["session"]
     prompt = HANDOFF_PROMPT.format(sid=sid, k=round(int(m.get("tokens") or 0) / 1000), path=m["handoff"])
     path = os.path.join(STATE, f"fresh-{sid}.sh")
-    cwd = m.get("cwd") or HOME
+    # The marker's cwd is where the session was when capped, which can be its scratchpad; the transcript
+    # says where it started.
+    p = session_transcript(sid)
+    start = project_dir(sid, {**summarize(p), "path": p}, registry_cwd()) if p else None
+    cwd = start_dir(m.get("cwd") or HOME, start)
     with open(path, "w") as f:
         f.write("#!/bin/bash -l\n"
                 "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
