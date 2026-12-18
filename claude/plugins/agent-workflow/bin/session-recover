@@ -219,14 +219,25 @@ def checkouts(cwd):
             yield cand
 
 
+def same_folder(a, b):
+    """Whether two paths are one folder (`[ a -ef b ]`); false when either is missing."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def accounts_projects():
-    """The `projects` table of every account's .claude.json: the default account and each ~/.claude-acct-*
-    (a *.lock folder is not an account). A launcher picks its account after this runs and can change it
-    later, so a start folder must be trusted on all of them. A file that cannot be read is left out.
+    """The `projects` table of every account a launcher can start on: the default account and each
+    ~/.claude-acct-* whose projects folder is ~/.claude/projects (ACCOUNT_LINE moves to no other; a *.lock
+    folder is not an account). A launcher picks its account after this runs and can change it later, so a
+    start folder must be trusted on all of them. A file that cannot be read is left out.
     Read only: trust is never written here."""
     out = []
+    shared = os.path.join(HOME, ".claude", "projects")
     for f in [os.path.join(HOME, ".claude.json"), *sorted(glob.glob(os.path.join(HOME, ".claude-acct-*", ".claude.json")))]:
-        if os.path.dirname(f).endswith(".lock"):
+        d = os.path.dirname(f)
+        if d != HOME and (d.endswith(".lock") or not same_folder(os.path.join(d, "projects"), shared)):
             continue
         try:
             out.append(json.load(open(f)).get("projects") or {})
