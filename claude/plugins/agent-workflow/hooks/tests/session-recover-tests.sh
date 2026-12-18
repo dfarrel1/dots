@@ -103,6 +103,7 @@ fake_ps(f"{os.getpid()} x\n  77 /usr/bin/python3 /d/bin/session-recover keep-nam
 expect("keeper: another keep-names is seen", sr.keeper_running())
 for cmd, want in [("/usr/bin/python3 /h/dots/bin/session-recover keep-names --no-overwatch --every 60", True),
                   ("/h/dots/bin/session-recover keep-names", True),
+                  ("/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python /h/dots/bin/session-recover keep-names", True),
                   ("python3 session-recover keep-names --once", False),
                   ("/bin/bash -c sleep 75; ps | grep \"session-recover keep-names\"", False),
                   ("grep session-recover keep-names", False),
