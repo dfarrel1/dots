@@ -213,20 +213,22 @@ Return ONLY JSON, no prose, with these keys:
    guess = the agent is proceeding on an assumption to get through the work,
  "snippet": {"language": highlighter id (bash, python, rust, go, ts, yaml, json, diff, sql, text), "code": the 5-15 most important real lines copied verbatim from the events, "ref": "path:START-END" (absolute or repo-relative path and the 1-based line range the code came from) or "command" when the lines are a command the agent ran, or "command output" when they are what a command printed} or null,
  "concept": one sentence teaching the domain concept this rests on, or null if nothing non-obvious,
- "decision": null unless the events show the agent choosing between real alternatives or asking the operator to choose. Then:
+ "decision": null unless an AGENT SAID event asks the operator a question. Then:
    {"class": "design" (a significant design or architecture choice) | "accountability" (a choice a human must own: people, money, access, production, legal, irreversible or outward-facing actions) | "default" (has a clear best-practice answer; the agent proceeds with it unless the operator objects),
     The operator's rule: "if something like this is trivial and will eventually converge on the same outcome eitherway, we need it to progress without me". So a choice whose options all end in the same place, or that is cheap to change later, is never "accountability" and never asks the operator: merging the agent's own PR with green checks in a private or pre-launch repo, the order of work, settling minor review questions, naming of internal files, or anything a later commit can undo. Those are "default" (or null). "accountability" is only for things a later commit cannot undo or that reach people or production: publishing, sending, deleting data, credentials and access, money, live systems.
     "title": the choice as a short question (max 90 chars),
     "why": one sentence on what hinges on it,
-    "options": 2-4 of {"name": max 8 words, "consequence": one sentence on what choosing it leads to, "tags": any of ["shortcut" (faster now, not the best end state), "durable" (best lasting outcome, costs more time or effort), "risk-live" (risk to a live or production environment), "risk-deps" (risk to interdependent components or services)], "tag_why": {"<tag>": one line naming the concrete mechanism behind that tag}, "tag_fix": {"<risk tag>": one line naming the obvious mitigation or fix, or "none known"}.
+    "options": 2-4 of the options the agent's reply itself offers, each {"name": max 8 words, "reply_words": the words of the AGENT SAID text that name this option, copied exactly, "consequence": one sentence on what choosing it leads to, "tags": any of ["shortcut" (faster now, not the best end state), "durable" (best lasting outcome, costs more time or effort), "risk-live" (risk to a live or production environment), "risk-deps" (risk to interdependent components or services)], "tag_why": {"<tag>": one line naming the concrete mechanism behind that tag}, "tag_fix": {"<risk tag>": one line naming the obvious mitigation or fix, or "none known"}.
        Tags are OPTIONAL; most options get none. Use "risk-live" ONLY when the option acts on a running or production system (a deploy, a live host or device, production data) — never for git commits, branches or pull requests. Use "risk-deps" ONLY when you can name a specific running component that would break. If you cannot name the mechanism, leave the tag out,
-     "tradeoffs": 0-2 short free-text trade-offs that the tags do not capture (e.g. "faster reads vs a second system to run"), "recommended": true for exactly one},
+     "tradeoffs": 0-2 short free-text trade-offs that the tags do not capture (e.g. "faster reads vs a second system to run")}.
+       A yes/no question offers no options: give "options": [].
+    "recommendation_quote": the sentence of the AGENT SAID text that states which option the agent recommends, copied exactly, or null when the reply states no recommendation. Never pick one yourself,
     "asks_operator": true ONLY if an AGENT SAID event explicitly asks the operator to choose; else false,
-    A decision card exists ONLY for a choice the agent itself put to the operator or stated it is weighing. Never make a card for something the agent already did or finished, and never offer "keep what was done" as an option. Use the agent's own question as the title, in plain words, and only the options the agent named; do not invent wording, options or recommendations the agent did not state.
-    "if_silent": what happens if the operator says nothing (max 20 words)}}
+    A decision card exists ONLY for a question the agent's reply (AGENT SAID) puts to the operator. Never make a card for something the agent already did or finished, and never offer "keep what was done" as an option. Use the agent's own question as the title, in plain words, and only the options the agent named; do not invent wording, options or recommendations the agent did not state.
+    "if_silent_quote": the words of the AGENT SAID text that state what happens if the operator says nothing, copied exactly, or null when the reply does not say}}
 Never invent code or output that is not in the events. Prefer the deciding lines over boilerplate.
 Be terse: no restating the obvious, no hedging words, no meta commentary about the agent.
-A "decision" must be a choice the agent itself states it is making or explicitly asks about in its REASONING or AGENT SAID events. Never infer a problem or a choice the agent did not state; when unsure, "decision" is null.`
+A "decision" must be a question the agent explicitly asks the operator in an AGENT SAID event; a choice seen only in REASONING is not one. Never infer a problem or a choice the agent did not state; when unsure, "decision" is null.`
 
 const INTENT_SYSTEM = (persona: string) => `You check a coding agent's work against the operator's intent for a person watching.
 Reader: ${persona}
@@ -245,11 +247,49 @@ function parseJson(text: string): any | null {
   }
 }
 
+// A decision card carries only what the agent's reply says. No card unless the reply asks something. An option
+// stays only if the words that name it are in the reply; with fewer than two such options the ask is a yes/no.
+// The star goes to the option the reply's own recommendation sentence backs (that sentence must be in the reply):
+// the option sharing the most words with it, counting words in a rejected clause ("not wait for ...") against
+// the option, and only when one option leads outright. No recommendation sentence, no star. "If silent" appears
+// only when the reply says it.
+const norm = (s: string) => s.toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014]/g, '-').replace(/\s+/g, ' ').trim()
+const inReply = (q: unknown, reply: string): q is string => typeof q === 'string' && norm(q).length >= 3 && norm(reply).includes(norm(q))
+function asksSomething(reply: string): boolean {
+  const prose = reply.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`]*`/g, ' ')
+  return /\?(\s|$)|\b(your call|do you want|which (one|option)|should i|shall i|let me know)\b/i.test(prose)
+}
+const REJECT = /\b(not|never|don't|do not|rather than|instead of|without)\b([^.,;:!?]*)/gi
+const sameWord = (a: string, b: string) => a === b || (a.length >= 3 && b.length >= 3 && (a.startsWith(b) || b.startsWith(a)))
+function starIndex(rec: string, options: { name: string; replyWords: string }[]): number {
+  const rejected = [...rec.matchAll(REJECT)].flatMap(m => words(m[2] ?? ''))
+  const backed = words(rec.replace(REJECT, ' '))
+  const own = options.map(o => [...new Set(words(`${o.name} ${o.replyWords}`))])
+  const everywhere = own[0]!.filter(w => own.every(ws => ws.includes(w)))
+  const scores = own.map(ws => ws.filter(w => !everywhere.includes(w)).reduce((n, w) => n + (backed.some(b => sameWord(w, b)) ? 1 : 0) - (rejected.some(r => sameWord(w, r)) ? 1 : 0), 0))
+  const best = Math.max(...scores)
+  return best > 0 && scores.filter(x => x === best).length === 1 ? scores.indexOf(best) : -1
+}
+function groundDecision(dz: any, reply: string): { options: any[]; ifSilent: string } | null {
+  if (!reply.trim() || !asksSomething(reply)) return null
+  let options = (Array.isArray(dz.options) ? dz.options : [])
+    .filter((o: any) => o && typeof o.name === 'string' && inReply(o.reply_words, reply))
+    .slice(0, 4)
+    .map((o: any) => ({ ...o, replyWords: String(o.reply_words), recommended: false }))
+  if (options.length < 2) options = [{ name: 'Yes', consequence: '', recommended: false }, { name: 'No', consequence: '', recommended: false }]
+  else if (inReply(dz.recommendation_quote, reply)) {
+    const i = starIndex(dz.recommendation_quote, options)
+    if (i >= 0) options[i].recommended = true
+  }
+  return { options, ifSilent: inReply(dz.if_silent_quote, reply) ? String(dz.if_silent_quote) : '' }
+}
+
 function eventsDigest(evs: Ev[]): string {
   return evs
     .map(ev => {
       if (ev.kind === 'think') return `REASONING: ${clip(ev.text, 1500)}`
-      if (ev.kind === 'say') return `AGENT SAID: ${clip(ev.text, 800)}`
+      // the whole reply, up to a long one: its recommendation is often in the last paragraph
+      if (ev.kind === 'say') return `AGENT SAID: ${clip(ev.text, 4000)}`
       return `TOOL ${ev.tool} (${ev.ok ? 'ok' : 'FAILED'}, ${dur(ev.ms)}): ${clip(ev.input, 900)}\nOUTPUT: ${clip(ev.out, 1500)}`
     })
     .join('\n\n')
@@ -310,9 +350,11 @@ async function narrate($: any) {
     if (alreadySaid(beat.headline, reply)) await update($, cards, list => [...list, { ...beat, suppressed: true }].slice(-300))
     else await addCard($, beat)
     const dz = j.decision
-    if (dz && typeof dz.title === 'string' && Array.isArray(dz.options) && dz.options.length >= 2) {
+    const said = batch.filter(x => x.kind === 'say').map(x => (x as any).text).join('\n')
+    const grounded = dz && typeof dz.title === 'string' ? groundDecision(dz, said) : null
+    if (grounded) {
       const TAGS: DecisionTag[] = ['shortcut', 'durable', 'risk-live', 'risk-deps']
-      const opts: DecisionOption[] = dz.options.slice(0, 4).map((o: any) => ({
+      const opts: DecisionOption[] = grounded.options.map((o: any) => ({
         name: clip(String(o?.name ?? ''), 80),
         consequence: clip(String(o?.consequence ?? ''), 220),
         tags: Array.isArray(o?.tags) ? o.tags.filter((x: any) => TAGS.includes(x)) : [],
@@ -322,14 +364,13 @@ async function narrate($: any) {
         recommended: !!o?.recommended,
       }))
       for (const o of opts) o.tags = o.tags.filter(tg => !tg.startsWith('risk') || (!!o.tagWhy?.[tg] && !(tg === 'risk-live' && /\b(commit|branch|pull request|PR|merge|push)\b/i.test(o.name) && !/deploy|prod|live|host|device|router/i.test(o.tagWhy?.[tg] ?? ''))))
-      if (!opts.some(o => o.recommended) && opts[0]) opts[0].recommended = true
       const cls = ['design', 'accountability', 'default'].includes(dz.class) ? dz.class : 'design'
       const decId = `x${uid()}`
       sources.set(decId, eventsDigest(batch))
       let askId: string | undefined
-      const agentAsked = batch.some(ev => ev.kind === 'say' && /\?|your call|do you want|which (one|option)|should i |shall i |let me know|confirm/i.test(ev.text))
-      if (dz.asks_operator && agentAsked && cls !== 'default') askId = await postAsk($, { cls, title: clip(dz.title, 120), why: clip(String(dz.why ?? ''), 220), options: opts, ifSilent: clip(String(dz.if_silent ?? ''), 160) })
-      await addCard($, { id: decId, kind: 'decision', at: Date.now(), cls, title: clip(dz.title, 120), why: clip(String(dz.why ?? ''), 220), options: opts, ifSilent: clip(String(dz.if_silent ?? ''), 160), askId })
+      const ifSilent = clip(grounded.ifSilent, 160)
+      if (dz.asks_operator && cls !== 'default') askId = await postAsk($, { cls, title: clip(dz.title, 120), why: clip(String(dz.why ?? ''), 220), options: opts, ifSilent })
+      await addCard($, { id: decId, kind: 'decision', at: Date.now(), cls, title: clip(dz.title, 120), why: clip(String(dz.why ?? ''), 220), options: opts, ifSilent, askId })
     }
     cardsSinceMap += 1
     const before = lastMap
@@ -548,7 +589,9 @@ const DOC_SYSTEM = `You write a one-page HTML explainer of a decision for the pe
 Write for a generally intelligent reader with no context: plain, concrete, cold-readable. Return ONLY a complete
 self-contained HTML document (inline CSS, no external resources, light and dark via prefers-color-scheme).
 Sections: the decision in one sentence; why it matters now; each option as a card with what happens, costs, risks
-and who is affected; a comparison table; the recommendation and why; what happens if nobody decides.
+and who is affected; a comparison table; the recommendation and why, which is only the option marked recommended
+(when none is, say the agent stated no recommendation; never pick one); what happens if nobody decides, only as
+if_silent states it (when it is empty, leave that section out).
 Include one simple inline SVG diagram if a picture helps (flows, dependencies, before/after); keep text in the SVG
 legible. Never invent facts beyond the decision given; mark inferences as inferred. No marketing tone.`
 
@@ -1912,7 +1955,7 @@ function drawCard($: any, card: Card, ui: any, o: { cols: number; full: boolean 
           <Box flexDirection="column" borderStyle="round" borderColor={head.bg} paddingX={1}>
             <Text wrap="truncate-end"><Text dimColor>[{code}] </Text><Text backgroundColor={head.bg} color={head.fg} bold>{head.label}</Text><Text bold> {cut(card.title, Math.max(10, w - colsOf(`[${code}] ${head.label} `)))}</Text></Text>
             {card.options.map((op, i) => (
-              <Text key={`o${i}`} wrap="truncate-end" color={op.recommended ? 'green' : undefined}>{cut(`${op.recommended ? '★' : ' '} ${op.name}${op.tags.length ? ` [${op.tags.map(t => TAGS[t]).join(', ')}]` : ''} → ${op.consequence}`, w)}</Text>
+              <Text key={`o${i}`} wrap="truncate-end" color={op.recommended ? 'green' : undefined}>{cut(`${op.recommended ? '★' : ' '} ${op.name}${op.tags.length ? ` [${op.tags.map(t => TAGS[t]).join(', ')}]` : ''}${op.consequence ? ` → ${op.consequence}` : ''}`, w)}</Text>
             ))}
             <Text wrap="truncate-end" dimColor>{cut(foot, w)}</Text>
           </Box>
@@ -1967,7 +2010,7 @@ function drawCard($: any, card: Card, ui: any, o: { cols: number; full: boolean 
                 {o.recommended ? <Text color="green"> (recommended)</Text> : null}
                 {o.tags.map(tg => <Text key={tg} color={TAG[tg].c}>  [{TAG[tg].t}{o.tagWhy?.[tg] ? `: ${o.tagWhy[tg]}` : ''}{tg.startsWith('risk') && o.tagFix?.[tg] ? ` · mitigation: ${o.tagFix[tg]}` : ''}]</Text>)}
               </Text>
-              <Text dimColor>    → {o.consequence}</Text>
+              {o.consequence ? <Text dimColor>    → {o.consequence}</Text> : null}
               {o.tradeoffs?.length ? <Text color="blue">    ⇄ {o.tradeoffs.join('  ·  ')}</Text> : null}
             </Box>
           ))}
