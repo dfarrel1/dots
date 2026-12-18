@@ -288,6 +288,14 @@ def cmd_start_dir(a):
     print(where + (moved_note(a.cwd, where) if where != a.cwd else ""))
 
 
+# Launcher line that picks the Claude account when the launcher runs. The line before it drops
+# CLAUDE_CONFIG_DIR, so without this every restart signs in as the default account, full or not.
+# SESSION_RECOVER_ACCOUNT_CMD (default ~/bin/acct-best-dir.sh) prints an account's config folder. Without
+# that command, or when it names the default account (~/.claude), the session starts on the default account.
+ACCOUNT_LINE = ('d=$("${SESSION_RECOVER_ACCOUNT_CMD:-$HOME/bin/acct-best-dir.sh}" 2>/dev/null) && [ -d "$d" ] '
+                '&& [ "$d" != "$HOME/.claude" ] && export CLAUDE_CONFIG_DIR="$d"\n')
+
+
 def go_lines(old, start=None):
     """Launcher lines that pick the start folder when the launcher runs and put the note for the
     session in $note. start-dir prints the folder on its first line and the note after it."""
@@ -344,7 +352,7 @@ def launcher(sid, cwd, kick, prompt_file, perm=""):
     with open(path, "w") as f:
         f.write("#!/bin/bash -l\n"
                 "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
-                + go_lines(cwd) + f"{cmd}\nexec bash -l\n")
+                + ACCOUNT_LINE + go_lines(cwd) + f"{cmd}\nexec bash -l\n")
     os.chmod(path, 0o755)
     return path
 
@@ -595,6 +603,7 @@ def fresh_launcher(m, slug, perm):
     with open(path, "w") as f:
         f.write("#!/bin/bash -l\n"
                 "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
+                + ACCOUNT_LINE +
                 f"export AGENT_NAME={shlex.quote(slug)}\n"  # the bus address that outlives the session id
                 + go_lines(m.get("cwd") or HOME, start) +
                 f"claude --name {shlex.quote(slug)}{perm} {shlex.quote(prompt)}\"$note\"\n"
@@ -834,6 +843,7 @@ def write_overwatch_script():
     with open(script, "w") as f:
         f.write("#!/bin/bash -l\n"
                 "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
+                + ACCOUNT_LINE +
                 "export GOAT_COLDSTART=off AGENT_COLDSTART=off\n"
                 f"cd {shlex.quote(d)} || cd ~\n"
                 f"claude{perm} --name overwatch '/lens overwatch'\n"

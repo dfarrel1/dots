@@ -134,6 +134,24 @@ expect("L6: starts from the old session's folder (chosen when the launcher runs)
 expect("L6: recorded permission mode kept", "--permission-mode plan" in script)
 expect("L6: the fresh session carries the lane name, so the bus reaches it under one address",
        "\nexport AGENT_NAME=GOAT-coordinator\n" in script)
+# the account: the launcher asks for the one with the most room before it picks the start folder
+expect("account: chosen before the start folder", 0 < script.find(sr.ACCOUNT_LINE) < script.find("start-dir"))
+expect("account: a resumed session chooses one too", sr.ACCOUNT_LINE in script_for("e" * 8 + "-0000-0000-0000-" + "0" * 12))
+def account(prints=None):
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+    env["SESSION_RECOVER_ACCOUNT_CMD"] = os.path.join(home, "pick")
+    if prints is None: env["SESSION_RECOVER_ACCOUNT_CMD"] += "-missing"
+    else:
+        with open(os.path.join(home, "pick"), "w") as f: f.write(f"#!/bin/sh\necho {prints}\n")
+        os.chmod(os.path.join(home, "pick"), 0o755)
+    return subprocess.run(["bash", "-c", sr.ACCOUNT_LINE + 'echo "${CLAUDE_CONFIG_DIR-unset}"'],
+                          env=env, capture_output=True, text=True).stdout.strip()
+other = os.path.join(home, ".claude-acct-other"); os.makedirs(other, exist_ok=True)
+expect("account: the named account is used", account(other) == other)
+expect("account: the default account needs no setting", account(os.path.join(home, ".claude")) == "unset")
+expect("account: a folder that does not exist is ignored", account(other + "-gone") == "unset")
+expect("account: no command, the default account", account() == "unset")
 expect("L6: old tab closed once idle", closed == [4242] and state(C) == "closed")
 sr.context_restarts(); expect("L6: done once", len(opened) == 1 and closed == [4242])
 # the old session turns busy again before it can be closed: the new one is not opened twice, the close waits
