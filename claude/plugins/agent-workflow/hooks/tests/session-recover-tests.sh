@@ -132,6 +132,8 @@ expect("L6: fresh session (not --resume) told to read the handoff", "--resume" n
 expect("L6: starts from the old session's folder (chosen when the launcher runs)",
        f"start-dir {home}" in script and f"|| where={home}" in script)
 expect("L6: recorded permission mode kept", "--permission-mode plan" in script)
+expect("L6: the fresh session carries the lane name, so the bus reaches it under one address",
+       "\nexport AGENT_NAME=GOAT-coordinator\n" in script)
 expect("L6: old tab closed once idle", closed == [4242] and state(C) == "closed")
 sr.context_restarts(); expect("L6: done once", len(opened) == 1 and closed == [4242])
 # the old session turns busy again before it can be closed: the new one is not opened twice, the close waits

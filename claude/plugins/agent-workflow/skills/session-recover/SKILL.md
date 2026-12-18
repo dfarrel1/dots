@@ -100,8 +100,13 @@ agent-workflow hook `hooks/context-cap.sh` (UserPromptSubmit, PostToolUse and St
 transcript (input + cache read + cache write of the newest assistant message). Past the cap it tells the session
 once: `context is <N>k: stop your background shells, then save your handoff to
 ~/.claude/handoffs/<session>-<date>.md as the last step, with anything those shells were waiting for, then end your
-turn; once you are idle the keeper starts a fresh session from it in this pane, and it never does while a background
+turn. Keep it under 20 KB: open work, the facts it needs and the next step; name an earlier handoff, do not copy it.
+Once you are idle the keeper starts a fresh session from it in this pane, and it never does while a background
 shell runs`, and records `~/.claude/session-recover/context-cap/<session>.json`. PostToolUse reaches a session that works for hours without a prompt or a stop, such as a lead or a loop.
+
+A handoff of 20 KB or more is sent back once, on the Stop after it was written: the session keeps the long version
+under `~/.claude/handoffs/full/` and cuts the handoff down. The next session reads all of a handoff, so a lane that
+copies each one into the next starts every session fuller than the last.
 
 A subagent cannot be restarted from a handoff. Past the cap, read from its own transcript (`<session>/subagents/agent-<agent_id>.jsonl`), it is told once to finish the step it is on, then stop and report what it did, what it found and what is left. Its marker is `~/.claude/session-recover/context-cap/subagents/<agent_id>`, which the keeper does not read.
 
@@ -110,7 +115,8 @@ marker whose session was told in the last day, or is running and wrote a handoff
 30 seconds, and the old session idle (registry status idle, so not busy and no background shell running; transcript
 unchanged for a minute). After a day with neither, the keeper leaves the marker alone, and the hook tells the session
 again if it is still working past the cap. Then it starts a fresh session (not a resume) in the
-old session's folder and permission mode, told to read the handoff, where the old session ran:
+old session's folder and permission mode, told to read the handoff, with `AGENT_NAME` set to the window's name (with `-` for
+spaces) so that agent-bus messages to `agent:<name>` reach every session of that lane, where the old session ran:
 
 | Old session runs in | The keeper | State |
 |---|---|---|

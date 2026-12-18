@@ -21,9 +21,12 @@
 # The marker ~/.claude/session-recover/context-cap/<session>.json records that it fired and is
 # what the keeper reads. The keeper gives a marker up a day after the session was told or last wrote a
 # handoff; a session still working past the cap then is told again, with a fresh marker.
+# A handoff of 20 KB or more is sent back once, on the Stop after it was written: the next session reads
+# all of it, and a lane that copies each handoff into the next one starts every session fuller than the last.
 # Never fails a prompt or a tool call: any error exits 0 silently.
 exec python3 -c '
 import glob, json, os, re, sys, time
+HANDOFF_KB = 20
 def cap():
     v = os.environ.get("AGENT_CONTEXT_CAP")
     if v is None:
@@ -64,14 +67,37 @@ def given_up(marker, sid):
         return False
     files = glob.glob(os.path.expanduser(f"~/.claude/handoffs/{sid}-*.md"))
     return time.time() - max([float(m.get("at") or 0), *map(os.path.getmtime, files)]) > 86400
+def too_long(marker, sid):
+    """The line that asks, once, for a shorter handoff; None when it is short enough, missing or asked for already."""
+    m = json.load(open(marker))
+    files = glob.glob(os.path.expanduser(f"~/.claude/handoffs/{sid}-*.md"))
+    if m.get("state") or m.get("asked_shorter") or not files:
+        return None
+    f = max(files, key=os.path.getmtime)
+    size = os.path.getsize(f)
+    if size < HANDOFF_KB * 1024:
+        return None
+    m["asked_shorter"] = size
+    json.dump(m, open(marker, "w"))
+    name = os.path.basename(f)
+    return (f"your handoff ~/.claude/handoffs/{name} is {size // 1024} KB and the next session reads all of it: cut it to "
+            f"under {HANDOFF_KB} KB, keeping open work, the facts it needs and the next step. Copy the long version to "
+            f"~/.claude/handoffs/full/{name} first and name that path in the short one")
 try:
     hin = json.load(sys.stdin)
     limit = cap()
     sid, path, event = hin.get("session_id") or "", hin.get("transcript_path") or "", hin.get("hook_event_name") or ""
     agent = hin.get("agent_id") or ""
-    if not limit or not sid or not path or "/" in sid or "/" in agent or (event == "Stop" and hin.get("stop_hook_active")):
+    if not limit or not sid or not path or "/" in sid or "/" in agent:
         sys.exit(0)
     mdir = os.path.expanduser("~/.claude/session-recover/context-cap")
+    if event == "Stop" and not agent and os.path.exists(os.path.join(mdir, sid + ".json")):
+        line = too_long(os.path.join(mdir, sid + ".json"), sid)
+        if line:
+            print(json.dumps({"decision": "block", "reason": line}))
+            sys.exit(0)
+    if event == "Stop" and hin.get("stop_hook_active"):
+        sys.exit(0)
     if agent:
         if event != "PostToolUse":
             sys.exit(0)
@@ -104,7 +130,8 @@ try:
                "transcript": path, "at": time.time()}, open(marker, "w"))
     line = (f"context is {round(n / 1000)}k: stop your background shells, then save your handoff to "
             f"~/.claude/handoffs/{sid}-{date}.md as the last step, with anything those shells were waiting for, then end "
-            "your turn; once you are idle the keeper starts a fresh session from it in this pane, and it never does "
+            f"your turn. Keep it under {HANDOFF_KB} KB: open work, the facts it needs and the next step; name an earlier "
+            "handoff, do not copy it. Once you are idle the keeper starts a fresh session from it in this pane, and it never does "
             "while a background shell runs")
     if event == "Stop":
         print(json.dumps({"decision": "block", "reason": line}))

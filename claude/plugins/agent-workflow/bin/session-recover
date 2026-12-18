@@ -595,6 +595,7 @@ def fresh_launcher(m, slug, perm):
     with open(path, "w") as f:
         f.write("#!/bin/bash -l\n"
                 "for v in $(env | grep -E '^(CLAUDE|VSCODE|TERM_PROGRAM)' | cut -d= -f1); do unset \"$v\"; done\n"
+                f"export AGENT_NAME={shlex.quote(slug)}\n"  # the bus address that outlives the session id
                 + go_lines(m.get("cwd") or HOME, start) +
                 f"claude --name {shlex.quote(slug)}{perm} {shlex.quote(prompt)}\"$note\"\n"
                 "exec bash -l\n")
