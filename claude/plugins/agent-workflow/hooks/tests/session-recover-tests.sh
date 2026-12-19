@@ -10,7 +10,7 @@ export SESSION_RECOVER_TMUX=off  # the tmux cases (L12) turn it on with a stub t
 mkdir -p "$HOME/.claude/lens" "$HOME/.claude/projects/-p"
 
 cat > "$W/t.py" <<'PY'
-import importlib.machinery, io, json, os, sys, types
+import glob, importlib.machinery, io, json, os, sys, types
 root, home = sys.argv[1], os.environ["HOME"]
 def load(name):
     import importlib.util
@@ -286,6 +286,29 @@ got = open(calls).read()
 expect("L7: tmux respawned the pane with the script", "tmux respawn-pane -k -t %7 /bin/bash -l /s.sh" in got and "tmux rename-window -t %7 lead" in got)
 expect("L7: wezterm opened the script beside the old pane, named it, closed the old pane",
        "wezterm cli spawn --pane-id 17 -- /bin/bash -l /s.sh" in got and "wezterm cli set-tab-title --pane-id 42 lead" in got and "wezterm cli kill-pane --pane-id 17" in got)
+# L7d: the operator's unsent draft in the old input box is carried into the fresh session's box
+R = "\u2500" * 60
+expect("L7d: draft read from the box, own line breaks kept",
+       sr.prompt_draft(f"out\n{R} lane \u2500\n\u276f fix the\n  tab title\n{R}\n  \u23f5\u23f5 bypass\n", 118) == "fix the\ntab title")
+expect("L7d: an empty box (space after the mark trimmed) is no draft", sr.prompt_draft(f"{R}\n\u276f\n{R}\n") is None)
+expect("L7d: no box on screen is no draft", sr.prompt_draft("just output\n") is None)
+expect("L7d: rows the box wrapped are joined with a space",
+       sr.prompt_draft(f"{R}\n\u276f " + "w " * 55 + "\n  tail\n" + R, 118).endswith("w w tail"))
+m7 = load("session-recover")
+open(calls, "w").close()
+screens = {"17": f"{R}\n\u276f keep me\n{R}\n", "42": f"{R}\n\u276f\n{R}\n"}
+m7.pane_text = lambda kind, pane: screens.get(pane, "")
+m7.pane_width = lambda kind, pane: 118
+typed = []
+m7.type_draft = lambda kind, pane, d: typed.append((pane, d))
+expect("L7d: wezterm restart with a draft", m7.restart_in_place("wezterm", "17", "/s.sh", "lead") is True)
+expect("L7d: the draft is typed into the new pane, unsent", typed == [("42", "keep me")])
+expect("L7d: the old pane is closed after the fresh box showed", "wezterm cli kill-pane --pane-id 17" in open(calls).read())
+expect("L7d: a copy of the draft is kept", any(open(f).read() == "keep me\n"
+       for f in glob.glob(os.path.join(m7.STATE, "drafts", "*lead.txt"))))
+typed.clear(); screens["%7"] = f"{R}\n\u276f keep me too\n{R}\n"
+expect("L7d: tmux restart with a draft", m7.restart_in_place("tmux", "%7", "/s.sh", "lead") is True)
+expect("L7d: tmux types the draft into the respawned pane", typed == [("%7", "keep me too")])
 # L8: a session that worked on long after its handoff is told again, not restarted from it
 St = "e5" * 4 + "-0000-0000-0000-" + "0" * 12
 transcript(St); tp = os.path.join(home, ".claude", "projects", "-p", St + ".jsonl")
