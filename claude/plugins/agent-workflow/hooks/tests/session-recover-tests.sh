@@ -364,6 +364,15 @@ git("init", "-q", docs2); git("remote", "add", "origin", "https://github.com/o/r
 trust(acct0, **{main_co: True, home: True, renamed_co: True})
 expect("L10: a renamed repository's checkout, its folder named for the old name: that checkout",
        fresh_cd(os.path.join(docs2, "ops")) == f"cd {renamed_co} || exit 1")
+git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x", cwd=renamed_co)
+early_wt = os.path.join(home, "src", "github.com", "o", "a-fix"); git("worktree", "add", "-q", early_wt, cwd=renamed_co)
+trust(acct0, **{main_co: True, home: True, renamed_co: True, early_wt: True})
+expect("L10: a trusted worktree whose name sorts first: the main checkout, not the worktree",
+       fresh_cd(os.path.join(docs2, "ops")) == f"cd {renamed_co} || exit 1")
+latin = os.path.join(home, "src", "github.com", "p", "latin"); os.makedirs(latin); git("init", "-q", latin)
+with open(os.path.join(latin, ".git", "config"), "ab") as f: f.write(b"[user]\n\tname = Ren\xe9 renamed\n")
+expect("L10: a config that is not UTF-8 in another repository: the right checkout still",
+       fresh_cd(os.path.join(docs2, "ops")) == f"cd {renamed_co} || exit 1")
 trust(acct0, **{main_co: True, home: True})
 os.makedirs(os.path.join(main_co, "ops", "x"))
 expect("L10: subfolder of a trusted repository: its top", fresh_cd(os.path.join(main_co, "ops", "x")) == f"cd {main_co} || exit 1")
