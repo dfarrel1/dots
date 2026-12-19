@@ -197,7 +197,8 @@ def repo_key(url):
 
 def checkouts(cwd):
     """Other checkouts of the repository at cwd, outside scratch, in order: the repository a worktree
-    belongs to, the local checkout cwd was cloned from, the one under ~/src with the same origin."""
+    belongs to, the local checkout cwd was cloned from, those under ~/src with the same origin (the one
+    named after the repository first, then any other folder name)."""
     if not os.path.isdir(cwd):
         return
     top = git_out(cwd, "rev-parse", "--show-toplevel")
@@ -213,10 +214,36 @@ def checkouts(cwd):
     key = repo_key(origin)
     if not key:
         return
-    for cand in sorted(glob.glob(os.path.join(HOME, "src", "*", "*", "*"))):
-        if "/".join(cand.split(os.sep)[-2:]).lower() == key and not in_scratch(cand) \
-                and repo_key(git_out(cand, "remote", "get-url", "origin")) == key:
+    # A checkout named after its repository comes first; then any other under ~/src with that origin,
+    # because a renamed repository keeps the folder it was cloned into (goatcore, origin goatcore-private).
+    # Only folders whose git config names the repository are asked (git, once each): ~/src holds many.
+    cands = sorted(glob.glob(os.path.join(HOME, "src", "*", "*", "*")))
+    named = [c for c in cands if "/".join(c.split(os.sep)[-2:]).lower() == key]
+    others = [c for c in cands if c not in named and key.split("/")[-1] in git_config_text(c)]
+    # A main checkout (.git a folder) before a linked worktree (.git a file): a worktree may be another lane's.
+    others.sort(key=lambda c: not os.path.isdir(os.path.join(c, ".git")))
+    for cand in named + others:
+        if not in_scratch(cand) and repo_key(git_out(cand, "remote", "get-url", "origin")) == key:
             yield cand
+
+
+def git_config_text(folder):
+    """The repository config of the checkout at folder, lower case, read as a file: a .git folder's config, or
+    for a .git file (a worktree) the config of the repository it points into. Empty when there is none. A byte
+    that is not UTF-8 (a Latin-1 name in some other repository's config) is replaced, never raised."""
+    g = os.path.join(folder, ".git")
+    try:
+        if os.path.isfile(g):
+            line = open(g, errors="replace").read().strip()
+            if not line.startswith("gitdir:"):
+                return ""
+            g = os.path.join(folder, line[len("gitdir:"):].strip())
+            common = os.path.join(g, "commondir")
+            if os.path.isfile(common):
+                g = os.path.join(g, open(common, errors="replace").read().strip())
+        return open(os.path.join(g, "config"), errors="replace").read().lower()
+    except OSError:
+        return ""
 
 
 def same_folder(a, b):
