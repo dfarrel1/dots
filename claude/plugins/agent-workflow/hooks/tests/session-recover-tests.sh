@@ -357,6 +357,14 @@ docs = os.path.join(home, ".cache", "docs", "gc"); os.makedirs(os.path.join(docs
 git("init", "-q", docs); git("remote", "add", "origin", "git@gh-alias:o/r.git", cwd=docs)
 expect("L10: untrusted clone outside scratch, in a subfolder: the trusted checkout of that origin",
        fresh_cd(os.path.join(docs, "ops", "console")) == f"cd {main_co} || exit 1")
+renamed_co = os.path.join(home, "src", "github.com", "o", "old-name")
+os.makedirs(renamed_co); git("init", "-q", renamed_co); git("remote", "add", "origin", "git@gh-alias:o/renamed.git", cwd=renamed_co)
+docs2 = os.path.join(home, ".cache", "docs2", "rn"); os.makedirs(os.path.join(docs2, "ops"))
+git("init", "-q", docs2); git("remote", "add", "origin", "https://github.com/o/renamed.git", cwd=docs2)
+trust(acct0, **{main_co: True, home: True, renamed_co: True})
+expect("L10: a renamed repository's checkout, its folder named for the old name: that checkout",
+       fresh_cd(os.path.join(docs2, "ops")) == f"cd {renamed_co} || exit 1")
+trust(acct0, **{main_co: True, home: True})
 os.makedirs(os.path.join(main_co, "ops", "x"))
 expect("L10: subfolder of a trusted repository: its top", fresh_cd(os.path.join(main_co, "ops", "x")) == f"cd {main_co} || exit 1")
 expect("L10: old folder gone: a trusted folder", fresh_cd(os.path.join(home, "gone", "deep")) == f"cd {home} || exit 1")
