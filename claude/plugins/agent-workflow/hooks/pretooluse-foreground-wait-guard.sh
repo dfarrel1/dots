@@ -12,6 +12,9 @@
 #   record (cloud-horse/done/<job>/..., or done/<job>/exit|result)
 #   a loop that sleeps and reads `gh pr checks` or `gh run view`
 #   gh pr checks --watch, gh run watch
+#   any other loop whose `sleep` is 20 s or more (a poll of a local process, a
+#   remote host over ssh, a merge queue, a file)
+#   a `sleep` of 60 s or more, for example `sleep 540; cat .../tasks/<id>.output`
 # Allows everything else, including the same commands with run_in_background.
 #
 # On by default. Off:
@@ -64,14 +67,29 @@ FLAT="$(printf '%s\n' "$CMD" | awk '
 [ -n "$FLAT" ] || exit 0
 MATCH=""
 
+# The largest number of seconds any `sleep N` in the command asks for (0 if none).
+MAX_SLEEP="$(printf '%s' "$FLAT" | grep -oE '(^|[[:space:];&|(])sleep[[:space:]]+[0-9]+' \
+  | grep -oE '[0-9]+$' | sort -n | tail -1)"
+MAX_SLEEP="${MAX_SLEEP:-0}"
+IS_LOOP=""
+printf '%s' "$FLAT" | grep -qE '(^|[[:space:];&|(])(until|while|for)[[:space:]].*(;|[[:space:]])do([[:space:]]|$)' && IS_LOOP=1
+
 if printf '%s' "$FLAT" | grep -qE '(^|[[:space:];&|(])gh[[:space:]]+(pr[[:space:]]+checks[^;&|]*--watch|run[[:space:]]+watch)'; then
   MATCH="a CI watch"
-elif printf '%s' "$FLAT" | grep -qE '(^|[[:space:];&|(])(until|while|for)[[:space:]].*(;|[[:space:]])do([[:space:]]|$)' \
-  && printf '%s' "$FLAT" | grep -qE '(^|[[:space:];&|(])sleep[[:space:]]+[0-9]'; then
+elif [ -n "$IS_LOOP" ] && [ "$MAX_SLEEP" -gt 0 ]; then
   if printf '%s' "$FLAT" | grep -qE 'cloud-horse/done/|done/[^/[:space:]]+/(exit|result)'; then
     MATCH="a wait on a cloud-horse job"
   elif printf '%s' "$FLAT" | grep -qE 'gh[[:space:]]+(pr[[:space:]]+checks|run[[:space:]]+view)'; then
     MATCH="a wait on CI"
+  elif [ "$MAX_SLEEP" -ge 20 ]; then
+    MATCH="a polling loop that sleeps ${MAX_SLEEP} s between looks"
+  fi
+fi
+if [ -z "$MATCH" ] && [ "$MAX_SLEEP" -ge 60 ]; then
+  if printf '%s' "$FLAT" | grep -qE '/tasks/[A-Za-z0-9_-]+\.output'; then
+    MATCH="a sleep of ${MAX_SLEEP} s before reading a background task's output (you are told when that task ends)"
+  else
+    MATCH="a sleep of ${MAX_SLEEP} s"
   fi
 fi
 
