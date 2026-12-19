@@ -6,6 +6,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"; PLUGIN_ROOT="$(cd "$HERE/../.." && pwd)"
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 export HOME="$W/home" PYTHONDONTWRITEBYTECODE=1
 unset SESSION_RECOVER_OVERWATCH_DIR SESSION_TOP_REMOTE_CMD
+export SESSION_RECOVER_TMUX=off  # the tmux cases (L12) turn it on with a stub tmux; no test reaches a real server
 mkdir -p "$HOME/.claude/lens" "$HOME/.claude/projects/-p"
 
 cat > "$W/t.py" <<'PY'
@@ -470,6 +471,48 @@ expect(f"L12: a name tmux chose itself is not a lane name: the session's name (g
 ran = []
 sr.context_restarts = lambda: ran.append(1)
 sr.keeper_tick(types.SimpleNamespace(no_overwatch=True)); expect("L6: keeper tick runs the restarts", ran == [1])
+
+# L13: tmux server "claude" (a stub tmux logs its calls and answers list-sessions / list-clients)
+tcalls = os.path.join(home, "tmux-calls.txt")
+with open(os.path.join(bindir, "tmux"), "w") as fh:
+    fh.write(f'''#!/bin/sh
+echo "tmux $*" >> {tcalls}
+for a in "$@"; do case "$a" in
+  list-sessions) printf '0\\tclaude-aaa-1\\tlead\\n1\\tclaude-bbb-2\\tdocs\\n0\\tclaude-ccc-3\\t\\n'; exit 0;;
+  list-clients) printf '/dev/ttys004 /dev/ttys009\\n'; exit 0;;
+esac; done
+exit 0
+''')
+os.chmod(os.path.join(bindir, "tmux"), 0o755)
+t13 = load("session-recover")
+expect("L13: SESSION_RECOVER_TMUX=off: a tab runs the script itself", t13.term_argv("/s.sh", "lead", "x") == ["/bin/bash", "-l", "/s.sh"])
+os.environ["SESSION_RECOVER_TMUX"] = "on"
+argv = t13.term_argv("/s.sh", "lead", "a.b:c")
+expect(f"L13: on: the tab starts a session on the tmux server claude (got {argv})",
+       argv[:5] == [os.path.join(bindir, "tmux"), "-L", "claude", "-f", t13.TMUX_CONF] and argv[5:6] == ["new-session"]
+       and argv[-5:] == ["-n", "lead", "/bin/bash", "-l", "/s.sh"])
+expect(f"L13: the tmux session name has no . or : (got {argv[7]})", argv[7].startswith("claude-a-b-c-") and not set(".:") & set(argv[7]))
+expect("L13: the settings file ships beside bin/", os.path.isfile(t13.TMUX_CONF))
+set_cfg({"tmux": False})
+expect("L13: \"tmux\": false in the config turns it off", t13.term_argv("/s.sh", "lead", "x")[0] == "/bin/bash")
+set_cfg({})
+sys.stdout = io.StringIO()
+try: specs = t13.plan_open([f"{A}|tab|-"], os.path.join(home, "k.txt"))
+finally: sys.stdout = sys.__stdout__
+expect("L13: open puts the resumed session in tmux", specs and "new-session" in specs[0][0]
+       and specs[0][0][-1] == os.path.join(t13.STATE, f"resume-{A}.sh") and specs[0][1] == "tab")
+expect("L13: reattach finds only the detached sessions, named by window",
+       t13.detached_tmux() == [("claude-aaa-1", "lead"), ("claude-ccc-3", "claude-ccc-3")])
+expect("L13: a tab attached to tmux is followed to its pane's tty", t13.tmux_client_panes() == {"ttys004": "ttys009"})
+open(tcalls, "w").close()
+expect("L13: a session on the claude server restarts in its own pane", t13.restart_in_place("tmux-claude", "%3", "/s.sh", "lead") is True)
+got = open(tcalls).read()
+expect(f"L13: respawn-pane and rename-window go to the claude server (got {got!r})",
+       "-L claude" in got and "respawn-pane -k -t %3 /bin/bash -l /s.sh" in got and "rename-window -t %3 lead" in got)
+open(calls, "w").close()
+t13.restart_in_place("wezterm", "17", "/s.sh", "lead")
+expect("L13: a WezTerm restart comes back inside tmux", "spawn --pane-id 17 -- " + os.path.join(bindir, "tmux") + " -L claude" in open(calls).read())
+os.environ["SESSION_RECOVER_TMUX"] = "off"
 print(f"{passes} passed, {fails} failed")
 sys.exit(1 if fails else 0)
 PY

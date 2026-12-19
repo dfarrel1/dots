@@ -113,14 +113,44 @@ EOF
   [ "$dry" = 1 ] || echo "review and commit: git -C \"$root\" status --short"
 }
 
+# Run "$@" (a program on PATH) in a new session on the tmux server "claude", with this shell's environment
+# and folder. A terminal that quits or is force-quit then only detaches the session; `session-recover reattach`
+# opens it again. Runs "$@" directly inside tmux already, in VS Code's terminal, without a terminal, without
+# tmux, or with CLAUDE_TMUX=off.
+_claude_tmux() {
+  local t prog conf name kv args=()
+  t="$(type -P tmux)"; prog="$(type -P "$1")"  # -P: the program on PATH, never the claude function
+  if [ "${CLAUDE_TMUX:-on}" = off ] || [ -n "${TMUX:-}" ] || [ "${TERM_PROGRAM:-}" = vscode ] \
+     || [ ! -t 0 ] || [ ! -t 1 ] || [ -z "$t" ] || [ -z "$prog" ]; then
+    command "$@"; return
+  fi
+  conf="${DOTS_AGENT_TOOLS%/agent-tools}/claude/plugins/agent-workflow/tmux/claude-sessions.conf"
+  while IFS= read -r -d '' kv; do
+    case "$kv" in TMUX=*|TMUX_PANE=*|TERM=*|TERM_PROGRAM=*|TERM_PROGRAM_VERSION=*|SHLVL=*|PWD=*|OLDPWD=*|_=*) ;;
+      *) args+=(-e "$kv") ;;
+    esac
+  done < <(env -0)
+  name="${PWD##*/}"; name="${name:-home}"
+  "$t" -L claude -f "$conf" new-session -s "claude-${name//[^A-Za-z0-9_-]/-}-$$-$(date +%s)" -n "$name" \
+    -c "$PWD" "${args[@]}" "$prog" "${@:2}"
+}
+
 # @desc claude: an interactive start goes through claude-acct (account with most room; moves on a usage limit)
-# @usage claude [flags...]   (subcommands, -p and a bare word pass straight to claude; CLAUDE_ACCT=off turns it off)
+#   and runs on the tmux server "claude", so closing the terminal detaches it (`session-recover reattach`)
+# @usage claude [flags...]   (subcommands, -p and a bare word pass straight to claude; CLAUDE_ACCT=off and
+#   CLAUDE_TMUX=off turn the two off)
 claude() {
+  case "${1:-}" in
+    ""|-*|*" "*) ;;
+    *) command claude "$@"; return ;;
+  esac
+  local run=claude
   if [ "${CLAUDE_ACCT:-on}" != off ] && command -v claude-acct >/dev/null 2>&1 \
      && compgen -G "$HOME/.claude-acct-*" >/dev/null; then
-    case "${1:-}" in
-      ""|-*|*" "*) claude-acct "$@"; return ;;
-    esac
+    run=claude-acct
   fi
-  command claude "$@"
+  case " $* " in  # a one-shot run has no session to keep
+    *" -p "*|*" --print "*|*" -v "*|*" --version "*|*" -h "*|*" --help "*) command "$run" "$@"; return ;;
+  esac
+  _claude_tmux "$run" "$@"
 }

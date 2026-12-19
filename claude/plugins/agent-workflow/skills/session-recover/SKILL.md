@@ -9,6 +9,22 @@ allowed-tools: Bash, Read, Write, Artifact
 Tool: `session-recover` (this plugin's `bin/`). Run it with your Bash tool; never hand
 the operator commands to paste.
 
+## 0. A terminal quit: reattach first
+
+Sessions started from the `claude` shell function or opened by `session-recover` run on the
+tmux server `claude` (`tmux -L claude`, settings in `tmux/claude-sessions.conf`); the terminal
+tab only attaches to them. When the terminal quits, is force-quit, or crashes, those sessions
+keep running, detached. Open a tab on each before anything else:
+
+```bash
+session-recover reattach --list        # what tmux still holds
+session-recover reattach               # one named iTerm2 tab each (--terminal wezterm for WezTerm)
+```
+
+A computer restart ends the tmux server too; then continue with step 1. Opt-outs:
+`CLAUDE_TMUX=off` (shell function), `SESSION_RECOVER_TMUX=off` or `"tmux": false` in
+`~/.claude/lens/config.json` (session-recover).
+
 ## 1. Find the dead sessions
 
 ```bash
