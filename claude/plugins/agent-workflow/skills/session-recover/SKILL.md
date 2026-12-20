@@ -142,7 +142,9 @@ A subagent cannot be restarted from a handoff. Past the cap, read from its own t
 On each pass the keeper (`session-recover keep-names`, on the Mac and on a Linux host alike), for each
 marker whose session was told in the last day, or is running and wrote a handoff in the last day, waits for the newest handoff file, unchanged for
 30 seconds, and the old session idle (registry status idle, so not busy and no background shell running; transcript
-unchanged for a minute). After a day with neither, the keeper leaves the marker alone, and the hook tells the session
+unchanged for a minute). A session in a tmux or WezTerm pane is never replaced while its input box holds unsent text, while
+no input box is on screen (a dialog is open), or, in tmux, within 5 minutes of a key press in its terminal. An iTerm2 tab
+outside tmux is not closed while its box holds unsent text. After a day with neither, the keeper leaves the marker alone, and the hook tells the session
 again if it is still working past the cap. Then it starts a fresh session (not a resume) in the
 old session's folder and permission mode, told to read the handoff, with `AGENT_NAME` set to the window's name (with `-` for
 spaces) so that agent-bus messages to `agent:<name>` reach every session of that lane, where the old session ran:
@@ -167,7 +169,7 @@ its own `projects` sees none of the other transcripts and keeps its own settings
 
 The pane is found from the old session's tty (`tmux list-panes`, `wezterm cli list`). Every decision, and
 the reason a restart did not happen, is a line in `~/.claude/session-recover/context-cap/keeper.log`; the
-marker's `waiting` field says whether it waits for the handoff or for the session to go idle.
+marker's `waiting` field says what it waits for: the handoff, the session to go idle, or the operator.
 
 Threshold: `AGENT_CONTEXT_CAP` (`150k`, `300000`; `off` disables), else `"context_cap"` in
 `~/.claude/lens/config.json`, else 200k.

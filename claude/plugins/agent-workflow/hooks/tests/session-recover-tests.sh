@@ -10,7 +10,7 @@ export SESSION_RECOVER_TMUX=off  # the tmux cases (L12) turn it on with a stub t
 mkdir -p "$HOME/.claude/lens" "$HOME/.claude/projects/-p"
 
 cat > "$W/t.py" <<'PY'
-import glob, importlib.machinery, io, json, os, sys, types
+import glob, importlib.machinery, io, json, os, sys, time, types
 root, home = sys.argv[1], os.environ["HOME"]
 def load(name):
     import importlib.util
@@ -217,6 +217,12 @@ def fake_inplace(kind, pane, script, name):
     inplace.append((kind, pane, open(script).read(), name)); return True
 sr.restart_in_place = fake_inplace
 sr.pane_of = lambda pid: ("tmux", "%7") if pid == 7070 else (("wezterm", "17") if pid == 1717 else (None, None))
+NB, RULE = "\u276f\u00a0", "\u2500" * 60
+def box(text): return f"{RULE}\n{text}\n{RULE}\n"
+real_pane_text, real_last_key = sr.pane_text, sr.last_key
+screen, key = [box(NB)], [0]
+sr.pane_text = lambda kind, pane: sr.typed_text(screen[0])
+sr.last_key = lambda kind, pane: key[0]
 T = "b2" * 4 + "-0000-0000-0000-" + "0" * 12
 transcript(T); old(os.path.join(home, ".claude", "projects", "-p", T + ".jsonl"))
 HT = marker(T); open(HT, "w").write("h\n"); old(HT)
@@ -231,6 +237,14 @@ sr.context_restarts(); expect("L7: a failed respawn leaves the marker told", sta
 log = open(sr.CAP_LOG).read()
 expect("L7: the failure is logged with its reason", "no server running" in log)
 fail_pane[0] = None
+# L7e: never replaced while the operator is typing, has unsent text, or has a dialog open
+def waits(): return (sr.context_restarts(), inplace == [] and state(T) is None)[1]
+screen[0] = box(NB + "half a prom"); expect("L7e: unsent text: not replaced", waits())
+expect("L7e: the log says why", "send or clear the text" in open(sr.CAP_LOG).read())
+screen[0] = "Allow this command?\n 1. Yes\n 2. No\n"; expect("L7e: no input box on screen: not replaced", waits())
+screen[0] = box(NB); key[0] = time.time() - 20; expect("L7e: a key pressed 20 s ago: not replaced", waits())
+key[0] = time.time() - 600
+screen[0] = box(f"\x1b[38;5;248m{NB}\x1b[2m\x1b[39mPress up to edit queued messages\x1b[0m   ")  # Claude's own dim hint
 sr.context_restarts()
 expect("L7: idle in a tmux pane: respawned in place", len(inplace) == 1 and inplace[0][:2] == ("tmux", "%7") and HT in inplace[0][2])
 mk = json.load(open(os.path.join(capdir, T + ".json")))
@@ -300,6 +314,7 @@ screens = {"17": f"{R}\n\u276f keep me\n{R}\n", "42": f"{R}\n\u276f\n{R}\n"}
 m7.pane_text = lambda kind, pane: screens.get(pane, "")
 m7.pane_width = lambda kind, pane: 118
 typed = []
+expect("L7d: a color numbered 2 is not dim", sr.prompt_draft(sr.typed_text(box(NB + "\x1b[38;5;2mgreen\x1b[0m"))) == "green")
 m7.type_draft = lambda kind, pane, d: typed.append((pane, d))
 expect("L7d: wezterm restart with a draft", m7.restart_in_place("wezterm", "17", "/s.sh", "lead") is True)
 expect("L7d: the draft is typed into the new pane, unsent", typed == [("42", "keep me")])
